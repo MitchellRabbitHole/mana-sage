@@ -10,10 +10,15 @@ import { buildRefs, hasRefs, loadAllRefs } from '../../vision/references';
 import { openScanner } from '../Scanner';
 import { toast } from '../../store';
 import { info, roles } from '../../engine/cardinfo';
+import { ownedByName } from '../../data/collection';
+import { DeckGuideView, DeckStatsView, MissingSheet } from './DeckInsights';
+import { money, openCardView } from '../CardView';
+import { stats } from '../../engine/deckanalysis';
 
 export function Decks({ nav }: { nav: (r: Route) => void }) {
   const [decks, setDecks] = useState<Deck[]>([]);
-  useEffect(() => { listDecks().then(setDecks); }, []);
+  const [owned, setOwned] = useState<Map<string, number>>(new Map());
+  useEffect(() => { listDecks().then(setDecks); ownedByName().then(setOwned); }, []);
   const create = async () => {
     const d = emptyDeck(`Deck ${decks.length + 1}`);
     await saveDeck(d);
@@ -22,28 +27,33 @@ export function Decks({ nav }: { nav: (r: Route) => void }) {
   return (
     <div class="screen scroll">
       <div class="topbar">
-        <button class="icon-btn" onClick={() => nav({ name: 'home' })}><Icon name="back" /></button>
-        <h2 class="grow">My decks</h2>
+        <h2 class="grow" style={{ paddingLeft: 4 }}>Decks</h2>
         <button class="btn sm primary" onClick={create}><Icon name="plus" size={18} />New</button>
       </div>
       <div class="pad col" style={{ paddingTop: 0 }}>
         {!decks.length && <div class="empty">No decks yet. Create one, then paste a list or scan your cards.</div>}
-        {decks.map((d) => <DeckRow key={d.id} d={d} onClick={() => nav({ name: 'deck', id: d.id })} />)}
+        <div class="decktiles">{decks.sort((a, b) => b.updatedAt - a.updatedAt).map((d) => <DeckRow key={d.id} d={d} owned={owned} onClick={() => nav({ name: 'deck', id: d.id })} />)}</div>
       </div>
     </div>
   );
 }
 
-function DeckRow({ d, onClick }: { d: Deck; onClick: () => void }) {
+function DeckRow({ d, owned, onClick }: { d: Deck; owned: Map<string, number>; onClick: () => void }) {
   const cmd = useCard(d.commanders[0]);
+  const cmd2 = useCard(d.commanders[1]);
+  const size = deckSize(d);
+  const have = d.entries.reduce((a, e) => a + Math.min(e.qty, owned.get(e.name) ?? 0), 0);
+  const ci = [...new Set([...(cmd?.color_identity ?? []), ...(cmd2?.color_identity ?? [])])].sort((a, b) => 'WUBRG'.indexOf(a) - 'WUBRG'.indexOf(b));
   return (
-    <button class="list-item" onClick={onClick}>
-      <div class="thumb-sm" style={{ width: 56, height: 42, backgroundImage: cmd?.art ? `url(${cmd.art})` : undefined }} />
-      <div class="grow" style={{ textAlign: 'left' }}>
-        <div style={{ fontWeight: 700 }}>{d.name}</div>
-        <div class="tiny dim">{d.commanders.join(' & ') || 'No commander set'} · {deckSize(d)} cards</div>
+    <button class="decktile" onClick={onClick}>
+      <div class="art" style={{ backgroundImage: cmd?.art ? `url(${cmd.art})` : undefined }}>
+        <span class="pips">{ci.length ? ci.map((x) => <i key={x} class={`pip ${x}`} />) : <i class="pip C" />}</span>
       </div>
-      <Icon name="chev" class="dim" size={18} />
+      <div class="meta">
+        <b class="ellipsis">{d.name}</b>
+        <span class="tiny dim ellipsis">{d.commanders.join(' & ') || 'No commander set'}</span>
+        <span class="tiny"><span class={size === 100 ? 'ok' : 'dim'}>{size}/100</span>{owned.size > 0 && size > 0 && <span class="dim"> · own {Math.round((have / size) * 100)}%</span>}</span>
+      </div>
     </button>
   );
 }
@@ -69,6 +79,11 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
   const [sel, setSel] = useState<string | null>(null);
   const [prep, setPrep] = useState<{ label: string; done: number; total: number } | null>(null);
   const [, force] = useState(0);
+  const [tab, setTabState] = useState<'cards' | 'stats' | 'guide'>(() => (sessionStorage.getItem('deckTab') as 'stats') || 'cards');
+  const setTab = (t: 'cards' | 'stats' | 'guide') => { sessionStorage.setItem('deckTab', t); setTabState(t); };
+  const [owned, setOwned] = useState<Map<string, number>>(new Map());
+  const [missing, setMissing] = useState(false);
+  useEffect(() => { ownedByName().then(setOwned); }, []);
   const [view, setViewState] = useState<'cards' | 'list'>(() => (localStorage.getItem('deckView') as 'list') || 'cards');
   const setView = (v: 'cards' | 'list') => { localStorage.setItem('deckView', v); setViewState(v); };
   useEffect(() => {
@@ -177,19 +192,29 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
           )}
         </div>
 
-        <DeckStats deck={deck} />
-
-        <div class="seg" style={{ marginTop: 14 }}>
-          <button class={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}><Icon name="grid" size={16} /> Cards</button>
-          <button class={view === 'list' ? 'on' : ''} onClick={() => setView('list')}><Icon name="list" size={16} /> List</button>
+        <div class="tabs3">
+          <button class={tab === 'cards' ? 'on' : ''} onClick={() => setTab('cards')}>Cards</button>
+          <button class={tab === 'stats' ? 'on' : ''} onClick={() => setTab('stats')}>Stats</button>
+          <button class={tab === 'guide' ? 'on' : ''} onClick={() => setTab('guide')}>Guide</button>
         </div>
+
+        {tab === 'stats' && <DeckStatsView deck={deck} />}
+        {tab === 'guide' && <DeckGuideView deck={deck} onNotes={(t) => update((d) => (d.notes = t))} />}
+        {tab === 'cards' && <>
+        <div class="row gap6">
+          <div class="seg grow">
+            <button class={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}><Icon name="grid" size={16} /> Images</button>
+            <button class={view === 'list' ? 'on' : ''} onClick={() => setView('list')}><Icon name="list" size={16} /> List</button>
+          </div>
+        </div>
+        {names.length > 0 && <OwnSummary deck={deck} owned={owned} onClick={() => setMissing(true)} />}
 
         <div class="section-title">Commander</div>
         {deck.commanders.length ? (
           view === 'cards' ? (
-            <div class="deckgrid">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <DeckCard key={c} e={e} badge="CMDR" scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
+            <div class="deckgrid">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <DeckCard key={c} owned={owned.get(c)} e={e} badge="CMDR" scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
           ) : (
-            <div class="col gap6">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <EntryRow key={c} e={e} scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
+            <div class="col gap6">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <EntryRow key={c} owned={owned.get(c)} e={e} scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
           )
         ) : (
           <div class="empty small">Tap any card below and choose “Set as commander”.</div>
@@ -201,13 +226,15 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
             {(() => {
               const sorted = list.sort((a, b) => (cachedCard(a.name)?.cmc ?? 0) - (cachedCard(b.name)?.cmc ?? 0) || a.name.localeCompare(b.name));
               return view === 'cards' ? (
-                <div class="deckgrid">{sorted.map((e) => <DeckCard key={e.name} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
+                <div class="deckgrid">{sorted.map((e) => <DeckCard key={e.name} owned={owned.get(e.name)} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
               ) : (
-                <div class="col gap6">{sorted.map((e) => <EntryRow key={e.name} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
+                <div class="col gap6">{sorted.map((e) => <EntryRow key={e.name} owned={owned.get(e.name)} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
               );
             })()}
           </div>
         ) : null)}
+
+        </>}
 
         <button class="btn sm ghost" style={{ marginTop: 24 }} onClick={() => { navigator.clipboard?.writeText(deckText(deck)); toast('Deck list copied', 'ok'); }}>Copy deck list</button>
         <button class="btn sm danger" onClick={async () => { if (confirm('Delete this deck?')) { await idb.del('decks', deck.id); nav({ name: 'decks' }); } }}>Delete deck</button>
@@ -233,6 +260,7 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
         </Sheet>
       )}
 
+      {missing && <MissingSheet deck={deck} owned={owned} onClose={() => setMissing(false)} />}
       {sel && (
         <EntrySheet name={sel} deck={deck} onClose={() => setSel(null)} update={update} onPrinting={(c) => buildRefs([c]).then(() => force((x) => x + 1))} />
       )}
@@ -271,7 +299,25 @@ function SetLine({ c, short }: { c?: CardData; short?: boolean }) {
   );
 }
 
-function DeckCard({ e, badge, scanReady, onClick }: { e: DeckEntry; badge?: string; scanReady: boolean; onClick: () => void }) {
+const ownCls = (qty: number, owned?: number) => (owned == null ? 'none' : owned >= qty ? 'all' : 'some');
+const ownTitle = (qty: number, owned?: number) => (owned == null ? 'Not in your collection' : `You own ${owned}`);
+
+function OwnSummary({ deck, owned, onClick }: { deck: Deck; owned: Map<string, number>; onClick: () => void }) {
+  const size = deckSize(deck);
+  const have = deck.entries.reduce((a, e) => a + Math.min(e.qty, owned.get(e.name) ?? 0), 0);
+  const value = useMemo(() => stats(deck).value, [deck]);
+  return (
+    <button class="ownbar" onClick={onClick}>
+      <div class="grow col gap4" style={{ textAlign: 'left' }}>
+        <div class="small"><b>{have}</b><span class="muted"> of {size} cards in your collection</span>{size - have > 0 && <span class="muted"> · <u>see missing</u></span>}</div>
+        <div class="progress"><div style={{ width: `${(have / Math.max(1, size)) * 100}%` }} /></div>
+      </div>
+      <div class="col" style={{ alignItems: 'flex-end' }}><b>{money(value)}</b><span class="tiny dim">deck value</span></div>
+    </button>
+  );
+}
+
+function DeckCard({ e, badge, scanReady, owned, onClick }: { e: DeckEntry; badge?: string; scanReady: boolean; owned?: number; onClick: () => void }) {
   const c = useEntryCard(e.name, e.cardId);
   const [failed, setFailed] = useState(false);
   return (
@@ -281,13 +327,14 @@ function DeckCard({ e, badge, scanReady, onClick }: { e: DeckEntry; badge?: stri
         {e.qty > 1 && <span class="qty">×{e.qty}</span>}
         {badge && <span class="badge">{badge}</span>}
         {!scanReady && <span class="noscan" title="No scan fingerprint yet" />}
+        <span class={`own ${ownCls(e.qty, owned)}`} title={ownTitle(e.qty, owned)} />
       </div>
       <SetLine c={c} short />
     </button>
   );
 }
 
-function EntryRow({ e, scanReady, onClick }: { e: DeckEntry; scanReady: boolean; onClick: () => void }) {
+function EntryRow({ e, scanReady, owned, onClick }: { e: DeckEntry; scanReady: boolean; owned?: number; onClick: () => void }) {
   const c = useEntryCard(e.name, e.cardId);
   return (
     <button class="result-row" onClick={onClick}>
@@ -298,6 +345,7 @@ function EntryRow({ e, scanReady, onClick }: { e: DeckEntry; scanReady: boolean;
         <SetLine c={c} />
       </div>
       {!scanReady && <span class="chip warn tiny" title="No scan fingerprint yet">•</span>}
+      <span class={`own inline ${ownCls(e.qty, owned)}`} title={ownTitle(e.qty, owned)} />
       {c && <ManaCost cost={c.mana_cost} />}
     </button>
   );
@@ -333,7 +381,7 @@ function EntrySheet({ name, deck, onClose, update, onPrinting }: { name: string;
             {c.released_at && <div><span class="dim tiny">Released</span><b>{c.released_at.slice(0, 4)}</b></div>}
           </div>
         )}
-        {c && <button class="btn sm" onClick={() => setPrintings(true)}><Icon name="refresh" size={16} />Change printing</button>}
+        {c && <div class="row gap6"><button class="btn sm grow" onClick={() => setPrintings(true)}><Icon name="refresh" size={16} />Change printing</button><button class="btn sm grow" onClick={() => openCardView({ card: c })}><Icon name="info" size={16} />Details & prices</button></div>}
         {c && <div class="tiny dim">Pick the printing you actually own — it makes camera scanning more accurate.</div>}
         <div class="row wrap gap6">{roles(i).map((r) => <span key={r} class="chip on">{r}</span>)}</div>
         {e && (
@@ -390,50 +438,5 @@ function PasteSheet({ onClose, onImport }: { onClose: () => void; onImport: (t: 
         <button class="btn primary" disabled={!preview.entries.length} onClick={() => onImport(t, replace)}>Import</button>
       </div>
     </Sheet>
-  );
-}
-
-function DeckStats({ deck }: { deck: Deck }) {
-  const s = useMemo(() => {
-    let lands = 0, ramp = 0, draw = 0, removal = 0, wipes = 0, total = 0, cmcSum = 0, nonland = 0;
-    const curve = new Array(8).fill(0);
-    for (const e of deck.entries) {
-      const c = cachedCard(e.name);
-      if (!c) continue;
-      const i = info(e.name, c);
-      total += e.qty;
-      if (i.isLand) { lands += e.qty; continue; }
-      nonland += e.qty; cmcSum += i.cmc * e.qty;
-      curve[Math.min(7, Math.floor(i.cmc))] += e.qty;
-      if (i.isRamp) ramp += e.qty;
-      if (i.isDraw || i.activatedDraw) draw += e.qty;
-      if (i.isRemoval) removal += e.qty;
-      if (i.isWipe) wipes += e.qty;
-    }
-    return { lands, ramp, draw, removal, wipes, total, avg: nonland ? cmcSum / nonland : 0, curve };
-  }, [deck]);
-  if (!s.total) return null;
-  const max = Math.max(1, ...s.curve);
-  const tip = (v: number, lo: number, label: string) => (v < lo ? `Consider more ${label} (${v}, aim ${lo}+)` : null);
-  const tips = [tip(s.lands, 34, 'lands'), tip(s.ramp, 9, 'ramp'), tip(s.draw, 9, 'card draw'), tip(s.removal, 7, 'removal'), tip(s.wipes, 2, 'board wipes')].filter(Boolean);
-  return (
-    <div class="card col">
-      <div class="row between">
-        <h3>Deck analysis</h3>
-        <span class="chip">Avg MV {s.avg.toFixed(2)}</span>
-      </div>
-      <div class="row" style={{ alignItems: 'flex-end', height: 60, gap: 6 }}>
-        {s.curve.map((v, i) => (
-          <div key={i} class="col gap4 grow" style={{ alignItems: 'center' }}>
-            <div style={{ width: '100%', height: (v / max) * 44, background: 'linear-gradient(180deg, var(--gold), var(--gold2))', borderRadius: 4, minHeight: v ? 3 : 0 }} />
-            <span class="tiny dim">{i === 7 ? '7+' : i}</span>
-          </div>
-        ))}
-      </div>
-      <div class="row wrap gap6">
-        <span class="chip">Lands {s.lands}</span><span class="chip">Ramp {s.ramp}</span><span class="chip">Draw {s.draw}</span><span class="chip">Removal {s.removal}</span><span class="chip">Wipes {s.wipes}</span>
-      </div>
-      {tips.map((t) => <div key={t} class="tiny" style={{ color: 'var(--warn)' }}>• {t}</div>)}
-    </div>
   );
 }

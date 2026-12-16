@@ -23,11 +23,16 @@ const OUT = process.argv[2] || 'test-output'; require('fs').mkdirSync(OUT, { rec
   await p.waitForTimeout(800);
   const shot = async (n) => { await p.screenshot({ path: `${OUT}/${n}.png` }); };
   await shot('01-home');
-  await p.click('text=My decks'); await p.waitForTimeout(300);
+  await p.click('.navbar >> text=Decks'); await p.waitForTimeout(300);
   await p.click('text=Tatyova Landfall'); await p.waitForTimeout(600);
   await shot('02-deck');
+  await p.click('.tabs3 >> text=Stats'); await p.waitForTimeout(400);
+  await shot('02b-deck-stats');
+  await p.click('.tabs3 >> text=Guide'); await p.waitForTimeout(400);
+  await shot('02c-deck-guide');
+  await p.click('.tabs3 >> text=Cards'); await p.waitForTimeout(200);
   await p.click('.topbar .icon-btn'); await p.waitForTimeout(200);
-  await p.click('.topbar .icon-btn'); await p.waitForTimeout(300);
+  await p.click('.navbar >> text=Home'); await p.waitForTimeout(300);
   await p.click('text=New game'); await p.waitForTimeout(400);
   await shot('03-setup');
   await p.click('text=Start & scan opening hand'); await p.waitForTimeout(2500);

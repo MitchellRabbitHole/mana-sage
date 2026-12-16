@@ -10,6 +10,9 @@ import { parseDecklist } from '../src/data/decks';
 import { bestMatches, buildIndex } from '../src/vision/fuzzy';
 import type { Deck } from '../src/types';
 import { planSync, applySync, seatSideways } from '../src/engine/boardsync';
+import { parseCollectionText, parseCsv } from '../src/data/collection';
+import { stats as deckStats, guide } from '../src/engine/deckanalysis';
+import { buildQuery } from '../src/ui/screens/Search';
 
 primeCache(CARDS);
 let passed = 0;
@@ -261,5 +264,38 @@ t('photo: opponent on my left — sideways means untapped', () => {
   assert.equal(L.battlefield.find((b) => b.name === 'Grizzly Bears')!.tapped, false);
   assert.equal(L.battlefield.find((b) => b.name === 'Forest')!.tapped, true);
   assert.equal(L.handCount, 5);
+});
+console.log('collection import');
+t('ManaBox-style CSV', () => {
+  const csv = 'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Condition,Language,Purchase price currency\n"Atraxa, Praetors\' Voice",2X2,Double Masters 2022,190,foil,mythic,1,1,0000579f-7b35-4ed3-b44c-db2a538066fe,12.5,false,false,near_mint,en,USD\nSol Ring,C21,Commander 2021,263,normal,uncommon,3,2,def-456,1,false,false,lightly_played,de,USD';
+  const r = parseCollectionText(csv);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].name, "Atraxa, Praetors' Voice");
+  assert.equal(r[0].finish, 'foil'); assert.equal(r[0].set, '2x2'); assert.equal(r[0].collector, '190'); assert.equal(r[0].id, '0000579f-7b35-4ed3-b44c-db2a538066fe');
+  assert.equal(r[1].qty, 3); assert.equal(r[1].finish, 'nonfoil'); assert.equal(r[1].condition, 'LP'); assert.equal(r[1].lang, 'de');
+});
+t('plain list lines', () => {
+  const r = parseCollectionText('4 Sol Ring (C21) 263 *F*\n1x Island\nCounterspell');
+  assert.deepEqual(r.map((x) => [x.qty, x.name, x.set, x.collector, x.finish]), [[4, 'Sol Ring', 'c21', '263', 'foil'], [1, 'Island', undefined, undefined, 'nonfoil'], [1, 'Counterspell', undefined, undefined, 'nonfoil']]);
+});
+t('csv quoting & separators', () => {
+  assert.deepEqual(parseCsv('a;b\n"x;y";"he said ""hi"""'), [['a', 'b'], ['x;y', 'he said "hi"']]);
+});
+
+console.log('search & deck analysis');
+t('search query builder', () => {
+  const f = { formats: ['commander'], colors: ['G', 'U'], colorMode: '<=' as const, identity: true, types: ['Creature'], rarity: ['rare', 'mythic'], mvMin: '2', mvMax: '', priceMin: '', priceMax: '5', oracle: 'draw a card', keyword: '', artist: '', set: '', lang: 'en' };
+  assert.equal(buildQuery('elf', f), 'elf f:commander id<=gu t:creature (r:rare OR r:mythic) mv>=2 usd<=5 o:"draw a card" lang:en');
+});
+t('deck stats & guide', () => {
+  const s = deckStats(deck);
+  assert.equal(s.total, 49);
+  assert.equal(s.lands, 36);
+  const nonland = s.curve.reduce((a, c) => a + Object.values(c).reduce((x, y) => x + y, 0), 0);
+  assert.equal(nonland, 13);
+  assert.ok(s.roles.ramp >= 4 && s.roles.draw >= 2 && s.roles.counters >= 1, JSON.stringify(s.roles));
+  const g = guide(deck);
+  assert.ok(g.summary.length && g.plan.length === 3 && g.mulligan.length);
+  assert.ok(g.warnings.some((w) => /removal/i.test(w)), g.warnings.join('|'));
 });
 console.log(`\n${passed} tests passed`);

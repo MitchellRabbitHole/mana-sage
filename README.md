@@ -107,6 +107,41 @@ Located in `src/engine/coach.ts`. It needs no network and every recommendation i
 - **Library odds.** Probability that your next card is a land, ramp or draw, and the chance of a
   land within 2 draws.
 
+## Home, Search, Collection & Decks
+
+The app has a bottom bar: **Home · Search · Play · Collection · Decks** (Play becomes *Resume*
+while a game is running).
+
+- **Home** — search box, quick actions (new game, scan cards into your collection, random card,
+  browse commanders), collection value, **recently viewed** cards, the **newest set's** top cards,
+  and your decks.
+- **Search** — the full Scryfall search: type any Scryfall syntax or use the filters (format
+  legality, colours *including / exactly / at most* with a colour-identity switch, card type,
+  rarity, mana value, price, rules text, keyword, artist, set, language). Sort by name, release
+  date, set, rarity, colour, mana value, USD/EUR/MTGO price, power, toughness, EDHREC rank and
+  more, ascending or descending; show every printing; include tokens & extras. A **Sets** tab
+  lists every set by year. Tapping a card opens its page: image (flip for double-faced cards),
+  rules text, set/number/rarity/artist, **prices** (normal, foil, etched, EUR, MTGO) with a price
+  history line, legality in every format, other printings, and buttons to add it to your
+  collection or a deck.
+- **Collection** — every card you scan, search-add or import. Organise cards into **binders and
+  lists** (name + colour; add, rename, delete or move cards between them). Each stack records
+  printing, quantity, finish (normal/foil/etched), condition, language and what you paid. Total
+  and per-binder value with the change since the last update. **Prices are TCGplayer market
+  prices supplied by Scryfall and are refreshed automatically once a day** when the app is online
+  (or on demand from the ⋯ menu). Import a CSV from ManaBox, Moxfield, Deckbox, Archidekt,
+  TCGplayer etc. (columns are matched by name) or paste a list like `4 Sol Ring (C21) 263 *F*`;
+  export everything as CSV.
+- **Decks** — tiles with the commander's art, colour identity and how much of the deck you own.
+  Inside a deck: **Cards** (images or list, with quantities, set info and a green/amber dot for
+  owned / partly owned; *see missing* lists what you still need with its cost), **Stats** (mana
+  value curve stacked by colour, mana-cost symbols pie with an *include generic* switch, mana
+  production per colour vs. what your costs need, card types, ramp/draw/removal/wipe counts,
+  deck value) and **Guide** — an analysis written on the phone from the cards' rules text: how
+  the deck plays, themes it detected (tokens, +1/+1 counters, aristocrats, graveyard, spells,
+  landfall, tribal…), a turn-by-turn game plan, ways to win, key cards, mulligan odds and advice,
+  a sample opening hand, things to improve, and your own notes.
+
 ## Virtual battlefield & board photos
 
 The **Board** tab draws the whole table with real card images: each opponent's area on top
@@ -166,6 +201,7 @@ node tests/e2e-camera.cjs      # real scanner UI fed by a synthetic webcam video
 node tests/e2e-ui.cjs          # full UI walkthrough with screenshots → test-output/
 node tests/board-bench.cjs     # board-photo detection benchmark
 node tests/e2e-board.cjs       # virtual battlefield + board-photo update, end to end
+node tests/e2e-collection.cjs  # search, card page, collection add/import/edit, home (Scryfall mocked)
 ```
 
 ### Layout

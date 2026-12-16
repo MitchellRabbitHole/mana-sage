@@ -9,23 +9,37 @@ interface Schema {
   sigs: { key: string; value: StoredSignature; indexes: { byName: string } };
   meta: { key: string; value: any };
   blobs: { key: string; value: Blob };
+  owned: { key: string; value: any };
+  binders: { key: string; value: any };
+  prices: { key: string; value: any };
+  recent: { key: string; value: any };
 }
 
 let dbp: Promise<IDBPDatabase<any>> | null = null;
 
 export function db(): Promise<IDBPDatabase<any>> {
   if (!dbp) {
-    dbp = openDB('mana-sage', 1, {
-      upgrade(d) {
-        d.createObjectStore('cards');
-        d.createObjectStore('names');
-        d.createObjectStore('decks');
-        d.createObjectStore('games');
-        const s = d.createObjectStore('sigs');
-        s.createIndex('byName', 'name');
-        d.createObjectStore('meta');
-        d.createObjectStore('blobs');
+    dbp = openDB('mana-sage', 2, {
+      upgrade(d, oldVersion) {
+        if (oldVersion < 1) {
+          d.createObjectStore('cards');
+          d.createObjectStore('names');
+          d.createObjectStore('decks');
+          d.createObjectStore('games');
+          const s = d.createObjectStore('sigs');
+          s.createIndex('byName', 'name');
+          d.createObjectStore('meta');
+          d.createObjectStore('blobs');
+        }
+        if (oldVersion < 2) {
+          d.createObjectStore('owned'); // collection entries
+          d.createObjectStore('binders');
+          d.createObjectStore('prices'); // price history per card id
+          d.createObjectStore('recent'); // recently viewed cards
+        }
       },
+      // A newer version of the app opened in another tab: let it upgrade, then reload into it.
+      blocking() { dbp?.then((x) => x.close()); location.reload(); },
     });
   }
   return dbp;

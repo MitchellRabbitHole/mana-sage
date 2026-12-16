@@ -41,7 +41,7 @@ const fake = (name) => ({
   p.on('pageerror', (e) => errs.push(e.message));
   await p.goto(URL + '/');
   await p.waitForTimeout(500);
-  await p.click('text=My decks'); await p.click('text=New'); await p.waitForTimeout(400);
+  await p.click('.navbar >> text=Decks'); await p.click('text=New'); await p.waitForTimeout(400);
   await p.click('text=Paste list');
   await p.fill('.sheet textarea', list);
   await p.click('.sheet button:has-text("Import")');
@@ -72,7 +72,7 @@ const fake = (name) => ({
   console.log('sol ring entry:', JSON.stringify(sol));
   await p.screenshot({ path: out + '/import-sheet2.png' });
   await p.keyboard.press('Escape');
-  await p.click('.seg button:has-text("Cards")');
+  await p.click('.seg button:has-text("Images")');
   await p.evaluate(() => document.querySelector('.screen.scroll').scrollTo(0, 1500));
   await p.waitForTimeout(500);
   await p.screenshot({ path: out + '/import-grid.png' });

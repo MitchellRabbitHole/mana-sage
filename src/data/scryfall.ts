@@ -71,11 +71,23 @@ export function slim(c: any): CardData {
     set_name: c.set_name,
     rarity: c.rarity,
     released_at: c.released_at,
+    prices: parsePrices(c.prices),
+    prices_at: c.prices ? Date.now() : undefined,
+    artist: c.artist,
+    legalities: c.legalities,
+    flavor_text: c.flavor_text ?? c.card_faces?.[0]?.flavor_text,
+    edhrec_rank: c.edhrec_rank,
     image: c.image_uris?.normal ?? front?.image,
     art: c.image_uris?.art_crop ?? front?.art,
     faces,
     legal_commander: c.legalities?.commander === 'legal',
   };
+}
+
+function parsePrices(p: any): CardData['prices'] {
+  if (!p) return undefined;
+  const n = (v: any) => (v == null || v === '' ? undefined : Number(v));
+  return { usd: n(p.usd), usd_foil: n(p.usd_foil), usd_etched: n(p.usd_etched), eur: n(p.eur), tix: n(p.tix) };
 }
 
 const norm = (s: string) => s.toLowerCase().trim();
@@ -288,4 +300,171 @@ export async function imageBlob(url: string): Promise<Blob | undefined> {
   } catch {
     return undefined;
   }
+}
+
+
+// ───────────────────────────── Search & browse ─────────────────────────────
+export interface SearchOptions {
+  order?: string; // name, set, released, rarity, color, usd, tix, eur, cmc, power, toughness, edhrec, penny, artist, review
+  dir?: 'auto' | 'asc' | 'desc';
+  unique?: 'cards' | 'art' | 'prints';
+  includeExtras?: boolean;
+}
+export interface SearchPage { cards: CardData[]; total: number; next?: string; warnings?: string[] }
+
+/** Full Scryfall search syntax (https://scryfall.com/docs/syntax). */
+export async function searchCards(q: string, o: SearchOptions = {}): Promise<SearchPage> {
+  const params = new URLSearchParams({ q, order: o.order ?? 'name', dir: o.dir ?? 'auto', unique: o.unique ?? 'cards' });
+  if (o.includeExtras) params.set('include_extras', 'true');
+  try {
+    const res = await api('/cards/search?' + params);
+    return { cards: res.data.map(slim), total: res.total_cards ?? res.data.length, next: res.has_more ? res.next_page : undefined, warnings: res.warnings };
+  } catch (e: any) {
+    if (e.status === 404) return { cards: [], total: 0, warnings: e.message ? [e.message] : undefined };
+    throw e;
+  }
+}
+
+export async function nextPage(url: string): Promise<SearchPage> {
+  await throttle();
+  const res = await (await fetch(url, { headers: { Accept: 'application/json' } })).json();
+  return { cards: (res.data ?? []).map(slim), total: res.total_cards ?? 0, next: res.has_more ? res.next_page : undefined };
+}
+
+export interface SetInfo { code: string; name: string; released_at?: string; set_type: string; card_count: number; icon_svg_uri?: string; parent_set_code?: string; digital?: boolean }
+
+export async function getSets(): Promise<SetInfo[]> {
+  const stored = await idb.get<{ sets: SetInfo[]; at: number }>('meta', 'sets');
+  if (stored && (Date.now() - stored.at < 1000 * 60 * 60 * 24 * 3 || !isOnline())) return stored.sets;
+  try {
+    const res = await api('/sets');
+    const sets: SetInfo[] = res.data.filter((x: any) => !x.digital).map((x: any) => ({ code: x.code, name: x.name, released_at: x.released_at, set_type: x.set_type, card_count: x.card_count, icon_svg_uri: x.icon_svg_uri, parent_set_code: x.parent_set_code }));
+    await idb.put('meta', 'sets', { sets, at: Date.now() });
+    return sets;
+  } catch {
+    return stored?.sets ?? [];
+  }
+}
+
+export async function randomCard(q?: string): Promise<CardData | undefined> {
+  if (!isOnline()) return undefined;
+  try {
+    return slim(await api('/cards/random' + (q ? '?' + new URLSearchParams({ q }) : '')));
+  } catch {
+    return undefined;
+  }
+}
+
+/** A specific printing, cache first. Doesn't change which printing a name resolves to. */
+export async function getById(id: string): Promise<CardData | undefined> {
+  const c = await getCachedById(id);
+  if (c) return c;
+  if (!isOnline()) return undefined;
+  try {
+    const card = slim(await api('/cards/' + id));
+    await storePrinting(card);
+    return card;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Store a printing without making it the default for its name. */
+export async function storePrinting(card: CardData) {
+  await idb.put('cards', card.id, card);
+  memById.set(card.id, card);
+  if (!memCards.has(norm(card.name))) { memo(card); await idb.put('names', norm(card.name), card.id); }
+}
+
+/**
+ * Refresh prices (Scryfall's USD prices are TCGplayer market prices, updated
+ * daily) for the given printings. Keeps a price history per card.
+ */
+export async function refreshPrices(ids: string[], opts: { maxAgeH?: number; onProgress?: (d: number, t: number) => void } = {}): Promise<number> {
+  if (!isOnline()) return 0;
+  const maxAge = (opts.maxAgeH ?? 20) * 3600e3;
+  const stale: string[] = [];
+  for (const id of new Set(ids)) {
+    const c = await getCachedById(id);
+    if (!c || !c.prices_at || Date.now() - c.prices_at > maxAge) stale.push(id);
+  }
+  let done = 0;
+  for (let i = 0; i < stale.length; i += 75) {
+    const chunk = stale.slice(i, i + 75);
+    opts.onProgress?.(done, stale.length);
+    try {
+      const res = await api('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map((id) => ({ id })) }) });
+      for (const raw of res.data) {
+        const fresh = slim(raw);
+        const old = await getCachedById(fresh.id);
+        const card = old ? { ...old, prices: fresh.prices, prices_at: fresh.prices_at, legalities: fresh.legalities, edhrec_rank: fresh.edhrec_rank, set_name: fresh.set_name, rarity: fresh.rarity } : fresh;
+        await idb.put('cards', card.id, card);
+        memById.set(card.id, card);
+        if (memCards.get(norm(card.name))?.id === card.id) memCards.set(norm(card.name), card);
+        await recordPrice(card);
+        done++;
+      }
+    } catch {
+      /* try again next time */
+    }
+  }
+  opts.onProgress?.(done, stale.length);
+  return done;
+}
+
+export interface PricePoint { at: number; usd?: number; usd_foil?: number; usd_etched?: number }
+
+async function recordPrice(card: CardData) {
+  if (!card.prices) return;
+  const h = (await idb.get<PricePoint[]>('prices', card.id)) ?? [];
+  const last = h[h.length - 1];
+  const p: PricePoint = { at: Date.now(), usd: card.prices.usd, usd_foil: card.prices.usd_foil, usd_etched: card.prices.usd_etched };
+  if (last && Date.now() - last.at < 12 * 3600e3) h[h.length - 1] = p; else h.push(p);
+  await idb.put('prices', card.id, h.slice(-90));
+}
+
+export async function priceHistory(id: string): Promise<PricePoint[]> {
+  return (await idb.get<PricePoint[]>('prices', id)) ?? [];
+}
+
+export interface PrintIdent { id?: string; name?: string; set?: string; collector?: string }
+
+/** Resolve exact printings in bulk (75 per request). Result is index-aligned with the input. */
+export async function resolvePrintings(list: PrintIdent[], onProgress?: (d: number, t: number) => void): Promise<(CardData | undefined)[]> {
+  const out: (CardData | undefined)[] = new Array(list.length).fill(undefined);
+  const todo: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const x = list[i];
+    const c = x.id ? await getCachedById(x.id) : undefined;
+    if (c) out[i] = c; else todo.push(i);
+  }
+  const ident = (x: PrintIdent) =>
+    x.id ? { id: x.id } : x.set && x.collector ? { set: x.set.toLowerCase(), collector_number: x.collector } : x.set ? { name: x.name, set: x.set.toLowerCase() } : { name: x.name };
+  for (let k = 0; k < todo.length; k += 75) {
+    onProgress?.(k, todo.length);
+    if (!isOnline()) break;
+    const chunk = todo.slice(k, k + 75);
+    try {
+      const res = await api('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map((i) => ident(list[i])) }) });
+      const got: CardData[] = res.data.map(slim);
+      for (const c of got) await storePrinting(c);
+      for (const i of chunk) {
+        const x = list[i];
+        const n = (x.name ?? '').toLowerCase();
+        const same = (c: CardData) => c.name.toLowerCase() === n || c.name.toLowerCase().split(' // ')[0] === n.split(' // ')[0] || !!c.faces?.some((f) => f.name.toLowerCase() === n);
+        out[i] = (x.id && got.find((c) => c.id === x.id))
+          || (x.set && x.collector && got.find((c) => c.set === x.set!.toLowerCase() && c.collector_number === x.collector))
+          || got.find((c) => same(c) && (!x.set || c.set === x.set.toLowerCase()))
+          || undefined;
+      }
+    } catch { /* leave unresolved */ }
+  }
+  // second chance: unknown set codes / typos → name only (fuzzy)
+  for (const i of todo) {
+    if (out[i] || !list[i].name) continue;
+    const c = await getCard(list[i].name!, { fuzzy: true });
+    if (c) out[i] = c;
+  }
+  onProgress?.(todo.length, todo.length);
+  return out;
 }

@@ -33,10 +33,50 @@ export interface CardData {
   set_name?: string;
   rarity?: string;
   released_at?: string;
+  prices?: Prices;
+  prices_at?: number;
+  artist?: string;
+  legalities?: Record<string, string>;
+  flavor_text?: string;
+  edhrec_rank?: number;
   image?: string; // normal-size image URL
   art?: string; // art_crop URL
   faces?: CardFace[];
   legal_commander?: boolean;
+}
+
+export interface Prices {
+  usd?: number;
+  usd_foil?: number;
+  usd_etched?: number;
+  eur?: number;
+  tix?: number;
+}
+
+// ───────────────────────────── Collection ─────────────────────────────
+export type Finish = 'nonfoil' | 'foil' | 'etched';
+
+/** One stack of identical cards you own (same printing, finish, condition, language, binder). */
+export interface OwnedCard {
+  id: string;
+  cardId: string; // Scryfall printing id
+  name: string;
+  set: string;
+  collector: string;
+  finish: Finish;
+  qty: number;
+  lang: string;
+  condition: string; // NM, LP, MP, HP, DMG
+  binderId: string;
+  addedAt: number;
+  purchasePrice?: number;
+}
+
+export interface Binder {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: number;
 }
 
 // ───────────────────────────── Decks ─────────────────────────────
@@ -51,6 +91,8 @@ export interface DeckEntry {
 export interface Deck {
   id: string;
   name: string;
+  /** your own notes (the analysis is generated) */
+  notes?: string;
   commanders: string[];
   entries: DeckEntry[];
   createdAt: number;

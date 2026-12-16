@@ -45,6 +45,11 @@ export default defineConfig({
               cacheableResponse: { statuses: [0, 200] },
             },
           },
+          {
+            urlPattern: /^https:\/\/svgs\.scryfall\.io\/.*/i,
+            handler: 'CacheFirst',
+            options: { cacheName: 'scryfall-symbols', expiration: { maxEntries: 1500, maxAgeSeconds: 60 * 60 * 24 * 90 }, cacheableResponse: { statuses: [0, 200] } },
+          },
         ],
       },
     }),
