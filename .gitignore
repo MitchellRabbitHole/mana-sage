@@ -1,0 +1,6 @@
+node_modules
+dist
+public/ocr
+test-output
+*.y4m
+*.zip
