@@ -45,6 +45,11 @@ export async function del(store: Store, key: string): Promise<void> {
 export async function all<T = any>(store: Store): Promise<T[]> {
   return (await db()).getAll(store);
 }
+export async function entries<T = any>(store: Store): Promise<[string, T][]> {
+  const d = await db();
+  const [keys, vals] = await Promise.all([d.getAllKeys(store), d.getAll(store)]);
+  return keys.map((k, i) => [String(k), vals[i]]);
+}
 export async function sigsByName(name: string): Promise<StoredSignature[]> {
   return (await db()).getAllFromIndex('sigs', 'byName', name);
 }

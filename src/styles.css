@@ -210,3 +210,27 @@ h3 { font-size: 15px; font-weight: 650; }
 
 input[type=checkbox] { width: 22px; height: 22px; padding: 0; flex: none; accent-color: var(--gold); margin: 0; }
 label.row { cursor: pointer; }
+
+/* deck page: card previews + set info */
+.deckgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 12px 8px; }
+.deckcard { display: flex; flex-direction: column; gap: 4px; text-align: left; min-width: 0; }
+.deckcard .img { position: relative; aspect-ratio: 488 / 680; border-radius: 5% / 3.6%; overflow: hidden; background: var(--panel2); box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+.deckcard:active .img { transform: scale(.97); }
+.deckcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.deckcard .ph { height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 8px; font-size: 11px; text-align: center; background: linear-gradient(160deg, #2a3045, #1a1f2c); }
+.deckcard .ph span { color: var(--muted); font-size: 10px; }
+.deckcard .qty { position: absolute; right: 5px; top: 5px; background: rgba(10,12,18,.9); color: var(--gold); font-weight: 800; font-size: 12px; border-radius: 8px; padding: 1px 7px; }
+.deckcard .badge { position: absolute; left: 5px; top: 5px; font-size: 9px; font-weight: 800; padding: 1px 5px; border-radius: 5px; background: var(--gold); color: #1b1407; }
+.deckcard .noscan { position: absolute; right: 6px; bottom: 6px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--warn); background: rgba(10,12,18,.85); }
+.setline { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); min-width: 0; white-space: nowrap; }
+.setline b { color: var(--text); font-weight: 650; }
+.rar { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--dim); }
+.rar.common { background: #a3a9b5; }
+.rar.uncommon { background: #b9d3e6; }
+.rar.rare { background: #e7bf62; }
+.rar.mythic { background: #f07a35; }
+.rar.special, .rar.bonus { background: #b07ae8; }
+.setinfo { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; background: var(--panel); border-radius: 12px; padding: 10px 12px; }
+.setinfo > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.setinfo b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-row.cur { outline: 1.5px solid var(--gold); }

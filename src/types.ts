@@ -30,6 +30,9 @@ export interface CardData {
   layout: string;
   set: string;
   collector_number: string;
+  set_name?: string;
+  rarity?: string;
+  released_at?: string;
   image?: string; // normal-size image URL
   art?: string; // art_crop URL
   faces?: CardFace[];

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Route } from '../App';
 import { Icon } from '../icons';
-import { CardSearch, CardTile, ManaCost, Sheet, Stepper, useCard } from '../components';
+import { CardSearch, ManaCost, Sheet, Stepper, useCard } from '../components';
 import { addToDeck, deckSize, deckText, emptyDeck, listDecks, parseDecklist, saveDeck } from '../../data/decks';
-import type { CardData, Deck } from '../../types';
+import type { CardData, Deck, DeckEntry } from '../../types';
 import * as idb from '../../data/db';
-import { cachedCard, getCollection, getCard, isOnline, getNameCatalog } from '../../data/scryfall';
+import { cachedById, cachedCard, getCachedById, getCollection, getCard, getPrintings, isOnline, getNameCatalog, rememberPrinting } from '../../data/scryfall';
 import { buildRefs, hasRefs, loadAllRefs } from '../../vision/references';
 import { openScanner } from '../Scanner';
 import { toast } from '../../store';
@@ -69,7 +69,12 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
   const [sel, setSel] = useState<string | null>(null);
   const [prep, setPrep] = useState<{ label: string; done: number; total: number } | null>(null);
   const [, force] = useState(0);
-  useEffect(() => { idb.get<Deck>('decks', id).then((d) => d && setDeck(d)); loadAllRefs().then(() => force((x) => x + 1)); }, [id]);
+  const [view, setViewState] = useState<'cards' | 'list'>(() => (localStorage.getItem('deckView') as 'list') || 'cards');
+  const setView = (v: 'cards' | 'list') => { localStorage.setItem('deckView', v); setViewState(v); };
+  useEffect(() => {
+    idb.get<Deck>('decks', id).then((d) => { if (d) { setDeck(d); refreshPrintInfo(d); } });
+    loadAllRefs().then(() => force((x) => x + 1));
+  }, [id]);
   if (!deck) return null;
 
   const update = async (fn: (d: Deck) => void) => {
@@ -80,22 +85,37 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
   };
 
   const names = deck.entries.map((e) => e.name);
+
   const withData = names.filter((n) => cachedCard(n)).length;
   const withRefs = names.filter((n) => hasRefs(n)).length;
   const size = deckSize(deck);
+
+  // Card data cached by older versions has no set name/rarity: quietly fetch it (and record which printing each entry is).
+  async function refreshPrintInfo(d: Deck) {
+    if (!isOnline()) return;
+    const stale = d.entries.filter((e) => { const c = cachedById(e.cardId) ?? cachedCard(e.name); return c ? !c.set_name : false; })
+      .concat(d.entries.filter((e) => !e.cardId && cachedCard(e.name)?.set_name));
+    if (!stale.length) return;
+    const { byRequest } = await getCollection(stale.map((e) => ({ name: e.name, set: e.set, collector: e.collector, cardId: e.cardId })));
+    if (!byRequest.size || !deckRef.current) return;
+    const d2 = structuredClone(deckRef.current);
+    d2.entries.forEach((e) => { const c = byRequest.get(e.name); if (c) e.cardId = c.id; });
+    await saveDeck(d2);
+    setDeck(d2);
+  }
 
   const prepare = async (d: Deck = deckRef.current!) => {
     if (!isOnline()) { toast('Connect to the internet once to download card data', 'warn'); return; }
     setPrep({ label: 'Downloading card list', done: 0, total: 1 });
     await getNameCatalog();
     setPrep({ label: 'Downloading card data', done: 0, total: d.entries.length });
-    const { found, missing, byRequest } = await getCollection(d.entries.map((e) => ({ name: e.name, set: e.set })), (done, total) => setPrep({ label: 'Downloading card data', done, total }));
+    const { found, missing, byRequest } = await getCollection(d.entries.map((e) => ({ name: e.name, set: e.set, collector: e.collector, cardId: e.cardId })), (done, total) => setPrep({ label: 'Downloading card data', done, total }));
     // normalise names to Scryfall canonical names (incl. fuzzy-matched ones)
     const canon = new Map(found.map((c) => [c.name.toLowerCase(), c.name]));
     found.forEach((c) => c.faces?.forEach((f) => canon.set(f.name.toLowerCase(), c.name)));
     byRequest.forEach((c, req) => canon.set(req.toLowerCase(), c.name));
     await update((x) => {
-      x.entries.forEach((e) => { const n = canon.get(e.name.toLowerCase()); if (n) e.name = n; });
+      x.entries.forEach((e) => { const c = byRequest.get(e.name); if (c) e.cardId = c.id; const n = canon.get(e.name.toLowerCase()); if (n) e.name = n; });
       x.commanders = x.commanders.map((c) => canon.get(c.toLowerCase()) ?? c);
     });
     setPrep({ label: 'Building scan fingerprints', done: 0, total: found.length });
@@ -159,9 +179,18 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
 
         <DeckStats deck={deck} />
 
+        <div class="seg" style={{ marginTop: 14 }}>
+          <button class={view === 'cards' ? 'on' : ''} onClick={() => setView('cards')}><Icon name="grid" size={16} /> Cards</button>
+          <button class={view === 'list' ? 'on' : ''} onClick={() => setView('list')}><Icon name="list" size={16} /> List</button>
+        </div>
+
         <div class="section-title">Commander</div>
         {deck.commanders.length ? (
-          <div class="cardgrid">{deck.commanders.map((c) => <CardTile key={c} name={c} badge="CMDR" onClick={() => setSel(c)} />)}</div>
+          view === 'cards' ? (
+            <div class="deckgrid">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <DeckCard key={c} e={e} badge="CMDR" scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
+          ) : (
+            <div class="col gap6">{deck.commanders.map((c) => { const e = deck.entries.find((x) => x.name === c) ?? { name: c, qty: 1 }; return <EntryRow key={c} e={e} scanReady={hasRefs(c)} onClick={() => setSel(c)} />; })}</div>
+          )
         ) : (
           <div class="empty small">Tap any card below and choose “Set as commander”.</div>
         )}
@@ -169,9 +198,14 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
         {GROUPS.map(([g]) => grouped.get(g)).map((list, i) => list?.length ? (
           <div key={i}>
             <div class="section-title">{GROUPS[i][0]} <span>{list.reduce((s, e) => s + e.qty, 0)}</span></div>
-            <div class="col gap6">
-              {list.sort((a, b) => (cachedCard(a.name)?.cmc ?? 0) - (cachedCard(b.name)?.cmc ?? 0)).map((e) => <EntryRow key={e.name} name={e.name} qty={e.qty} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}
-            </div>
+            {(() => {
+              const sorted = list.sort((a, b) => (cachedCard(a.name)?.cmc ?? 0) - (cachedCard(b.name)?.cmc ?? 0) || a.name.localeCompare(b.name));
+              return view === 'cards' ? (
+                <div class="deckgrid">{sorted.map((e) => <DeckCard key={e.name} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
+              ) : (
+                <div class="col gap6">{sorted.map((e) => <EntryRow key={e.name} e={e} scanReady={hasRefs(e.name)} onClick={() => setSel(e.name)} />)}</div>
+              );
+            })()}
           </div>
         ) : null)}
 
@@ -200,33 +234,107 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
       )}
 
       {sel && (
-        <EntrySheet name={sel} deck={deck} onClose={() => setSel(null)} update={update} />
+        <EntrySheet name={sel} deck={deck} onClose={() => setSel(null)} update={update} onPrinting={(c) => buildRefs([c]).then(() => force((x) => x + 1))} />
       )}
     </div>
   );
 }
 
-function EntryRow({ name, qty, scanReady, onClick }: { name: string; qty: number; scanReady: boolean; onClick: () => void }) {
-  const c = useCard(name);
+/** The card for a deck entry: its chosen printing when known, else whatever printing the name resolves to. */
+function useEntryCard(name: string, cardId?: string): CardData | undefined {
+  const byName = useCard(name);
+  const [c, setC] = useState<CardData | undefined>(() => cachedById(cardId));
+  useEffect(() => {
+    if (!cardId) { setC(undefined); return; }
+    const m = cachedById(cardId);
+    if (m) { setC(m); return; }
+    let live = true;
+    getCachedById(cardId).then((x) => live && setC(x));
+    return () => void (live = false);
+  }, [cardId]);
+  return c ?? byName;
+}
+
+const RARITY: Record<string, string> = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', mythic: 'Mythic rare', special: 'Special', bonus: 'Bonus' };
+
+function SetLine({ c, short }: { c?: CardData; short?: boolean }) {
+  if (!c?.set) return <span class="tiny dim">{c ? '' : 'no data yet'}</span>;
   return (
-    <button class="result-row" onClick={onClick}>
-      <span style={{ width: 22, fontWeight: 800, color: 'var(--gold)' }}>{qty}</span>
-      <div class="grow ellipsis" style={{ textAlign: 'left', fontWeight: 600 }}>{name}</div>
-      {!scanReady && <span class="chip warn tiny" title="No scan fingerprint yet">•</span>}
-      {c ? <ManaCost cost={c.mana_cost} /> : <span class="tiny dim">no data</span>}
+    <span class="setline" title={`${c.set_name ?? c.set.toUpperCase()} · #${c.collector_number}${c.rarity ? ' · ' + (RARITY[c.rarity] ?? c.rarity) : ''}`}>
+      <span class={`rar ${c.rarity ?? ''}`} />
+      {short ? (
+        <span class="ellipsis"><b>{c.set.toUpperCase()}</b> · #{c.collector_number}</span>
+      ) : (
+        <span class="ellipsis">{c.set_name ?? ''} <b>({c.set.toUpperCase()})</b> · #{c.collector_number}</span>
+      )}
+    </span>
+  );
+}
+
+function DeckCard({ e, badge, scanReady, onClick }: { e: DeckEntry; badge?: string; scanReady: boolean; onClick: () => void }) {
+  const c = useEntryCard(e.name, e.cardId);
+  const [failed, setFailed] = useState(false);
+  return (
+    <button class="deckcard" onClick={onClick} aria-label={e.name}>
+      <div class="img">
+        {c?.image && !failed ? <img src={c.image} alt={e.name} loading="lazy" decoding="async" onError={() => setFailed(true)} /> : <div class="ph"><b>{e.name}</b><span>{c?.type_line ?? ''}</span></div>}
+        {e.qty > 1 && <span class="qty">×{e.qty}</span>}
+        {badge && <span class="badge">{badge}</span>}
+        {!scanReady && <span class="noscan" title="No scan fingerprint yet" />}
+      </div>
+      <SetLine c={c} short />
     </button>
   );
 }
 
-function EntrySheet({ name, deck, onClose, update }: { name: string; deck: Deck; onClose: () => void; update: (fn: (d: Deck) => void) => Promise<void> }) {
-  const c = useCard(name);
+function EntryRow({ e, scanReady, onClick }: { e: DeckEntry; scanReady: boolean; onClick: () => void }) {
+  const c = useEntryCard(e.name, e.cardId);
+  return (
+    <button class="result-row" onClick={onClick}>
+      <span style={{ width: 18, fontWeight: 800, color: 'var(--gold)' }}>{e.qty}</span>
+      <div class="thumb-sm" style={{ backgroundImage: c?.art ? `url(${c.art})` : undefined }} />
+      <div class="grow col" style={{ textAlign: 'left', gap: 1, minWidth: 0 }}>
+        <div class="ellipsis" style={{ fontWeight: 600 }}>{e.name}</div>
+        <SetLine c={c} />
+      </div>
+      {!scanReady && <span class="chip warn tiny" title="No scan fingerprint yet">•</span>}
+      {c && <ManaCost cost={c.mana_cost} />}
+    </button>
+  );
+}
+
+function EntrySheet({ name, deck, onClose, update, onPrinting }: { name: string; deck: Deck; onClose: () => void; update: (fn: (d: Deck) => void) => Promise<void>; onPrinting: (c: CardData) => void }) {
   const e = deck.entries.find((x) => x.name === name);
+  const c = useEntryCard(name, e?.cardId);
+  const [printings, setPrintings] = useState(false);
   const isCmd = deck.commanders.includes(name);
   const i = info(name, c);
+  if (printings && c) {
+    return (
+      <PrintingsSheet card={c} onClose={() => setPrintings(false)} onPick={async (p) => {
+        await rememberPrinting(p);
+        await update((d) => { const x = d.entries.find((y) => y.name === name); if (x) { x.cardId = p.id; x.set = p.set; x.collector = p.collector_number; } });
+        onPrinting(p);
+        setPrintings(false);
+        toast(`Switched to ${p.set_name ?? p.set.toUpperCase()} #${p.collector_number}`, "ok");
+      }} />
+    );
+  }
   return (
     <Sheet title={name} onClose={onClose}>
       <div class="col">
-        {c?.image && <img class="big-card" src={c.image} style={{ maxWidth: 220 }} />}
+        {c?.image && <img class="big-card" src={c.image} style={{ maxWidth: 240 }} />}
+        {c?.set && (
+          <div class="setinfo">
+            <div><span class="dim tiny">Set</span><b>{c.set_name ?? c.set.toUpperCase()}</b></div>
+            <div><span class="dim tiny">Code</span><b>{c.set.toUpperCase()}</b></div>
+            <div><span class="dim tiny">Number</span><b>#{c.collector_number}</b></div>
+            <div><span class="dim tiny">Rarity</span><b class="row gap4" style={{ alignItems: 'center' }}><span class={`rar ${c.rarity ?? ''}`} />{RARITY[c.rarity ?? ''] ?? c.rarity ?? '—'}</b></div>
+            {c.released_at && <div><span class="dim tiny">Released</span><b>{c.released_at.slice(0, 4)}</b></div>}
+          </div>
+        )}
+        {c && <button class="btn sm" onClick={() => setPrintings(true)}><Icon name="refresh" size={16} />Change printing</button>}
+        {c && <div class="tiny dim">Pick the printing you actually own — it makes camera scanning more accurate.</div>}
         <div class="row wrap gap6">{roles(i).map((r) => <span key={r} class="chip on">{r}</span>)}</div>
         {e && (
           <div class="row between">
@@ -236,6 +344,31 @@ function EntrySheet({ name, deck, onClose, update }: { name: string; deck: Deck;
         )}
         <button class="btn" onClick={() => update((d) => { d.commanders = isCmd ? d.commanders.filter((x) => x !== name) : [...d.commanders, name]; }).then(onClose)}><Icon name="crown" size={18} />{isCmd ? 'Remove as commander' : 'Set as commander'}</button>
         {c && <div class="oracle">{c.oracle_text}</div>}
+      </div>
+    </Sheet>
+  );
+}
+
+function PrintingsSheet({ card, onClose, onPick }: { card: CardData; onClose: () => void; onPick: (c: CardData) => void }) {
+  const [list, setList] = useState<CardData[] | null>(null);
+  useEffect(() => { getPrintings(card.name).then(setList); }, [card.name]);
+  return (
+    <Sheet title="Choose printing" onClose={onClose}>
+      <div class="col gap6">
+        {!isOnline() && <div class="empty small">Connect to the internet to see other printings.</div>}
+        {isOnline() && !list && <div class="small muted">Loading printings…</div>}
+        {list && !list.length && isOnline() && <div class="empty small">No other printings found.</div>}
+        {list?.map((p) => (
+          <button key={p.id} class={`result-row ${p.id === card.id ? 'cur' : ''}`} onClick={() => onPick(p)}>
+            <img src={p.image} loading="lazy" alt="" style={{ width: 44, borderRadius: 3, flex: 'none' }} />
+            <div class="grow col" style={{ textAlign: 'left', gap: 2, minWidth: 0 }}>
+              <div class="ellipsis" style={{ fontWeight: 650 }}>{p.set_name}</div>
+              <SetLine c={p} short />
+              <div class="tiny dim">{p.released_at?.slice(0, 4)} · {RARITY[p.rarity ?? ''] ?? p.rarity}</div>
+            </div>
+            {p.id === card.id && <Icon name="check" size={18} />}
+          </button>
+        ))}
       </div>
     </Sheet>
   );

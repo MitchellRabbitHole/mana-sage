@@ -68,6 +68,9 @@ export function slim(c: any): CardData {
     layout: c.layout,
     set: c.set,
     collector_number: c.collector_number,
+    set_name: c.set_name,
+    rarity: c.rarity,
+    released_at: c.released_at,
     image: c.image_uris?.normal ?? front?.image,
     art: c.image_uris?.art_crop ?? front?.art,
     faces,
@@ -85,12 +88,27 @@ async function remember(card: CardData) {
 
 // In-memory cache for synchronous lookups from the game engine / UI.
 const memCards = new Map<string, CardData>();
+const memById = new Map<string, CardData>();
+
+/** A specific printing, by Scryfall id (sync, memory only). */
+export function cachedById(id?: string): CardData | undefined {
+  return id ? memById.get(id) : undefined;
+}
+
+export async function getCachedById(id: string): Promise<CardData | undefined> {
+  const m = memById.get(id);
+  if (m) return m;
+  const c = await idb.get<CardData>('cards', id);
+  if (c) memById.set(c.id, c);
+  return c;
+}
 
 export function cachedCard(name: string): CardData | undefined {
   return memCards.get(norm(name));
 }
 
 function memo(card: CardData) {
+  memById.set(card.id, card);
   memCards.set(norm(card.name), card);
   card.faces?.forEach((f) => memCards.set(norm(f.name), card));
 }
@@ -100,11 +118,38 @@ export function primeCache(cards: CardData[]) {
   cards.forEach(memo);
 }
 
-/** Load every cached card into memory at startup. */
+/** Load every cached card into memory at startup. The names index decides which printing a name resolves to. */
 export async function warmCache() {
   const cards = await idb.all<CardData>('cards');
   cards.forEach(memo);
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const names = await idb.entries<string>('names').catch(() => [] as [string, string][]);
+  for (const [n, id] of names) { const c = byId.get(id); if (c) memCards.set(n, c); }
   return cards.length;
+}
+
+/** Make this printing the one a name resolves to (deck printing choice). */
+export async function rememberPrinting(card: CardData) {
+  await remember(card);
+  memo(card);
+}
+
+/** Every paper printing of a card, newest first. */
+export async function getPrintings(name: string): Promise<CardData[]> {
+  if (!isOnline()) return [];
+  const out: CardData[] = [];
+  try {
+    let res = await api('/cards/search?' + new URLSearchParams({ q: `!"${name.split(' // ')[0]}" game:paper`, unique: 'prints', order: 'released', dir: 'desc' }));
+    out.push(...res.data.map(slim));
+    for (let page = 0; res.has_more && page < 3; page++) {
+      await throttle();
+      res = await (await fetch(res.next_page)).json();
+      out.push(...(res.data ?? []).map(slim));
+    }
+  } catch {
+    /* offline / not found */
+  }
+  return out;
 }
 
 export async function getCachedByName(name: string): Promise<CardData | undefined> {
@@ -118,9 +163,9 @@ export async function getCachedByName(name: string): Promise<CardData | undefine
 }
 
 /** Look a card up by (approximately) its name. Cache first, network second. */
-export async function getCard(name: string, opts: { set?: string; fuzzy?: boolean } = {}): Promise<CardData | undefined> {
+export async function getCard(name: string, opts: { set?: string; fuzzy?: boolean; fresh?: boolean } = {}): Promise<CardData | undefined> {
   const cached = await getCachedByName(name);
-  if (cached && !opts.set) return cached;
+  if (cached && !opts.set && !(opts.fresh && !cached.set_name)) return cached;
   if (!isOnline()) return cached;
   try {
     const q = new URLSearchParams({ [opts.fuzzy ? 'fuzzy' : 'exact']: name });
@@ -135,20 +180,29 @@ export async function getCard(name: string, opts: { set?: string; fuzzy?: boolea
   }
 }
 
-/** Batch-fetch up to thousands of cards (75 per request). */
+/** Batch-fetch up to thousands of cards (75 per request). A requested set/collector number picks that printing. */
 export async function getCollection(
-  names: { name: string; set?: string; collector?: string }[],
+  names: { name: string; set?: string; collector?: string; cardId?: string }[],
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ found: CardData[]; missing: string[]; byRequest: Map<string, CardData> }> {
   const found: CardData[] = [];
   const missing: string[] = [];
   const byRequest = new Map<string, CardData>();
   const todo: typeof names = [];
+  const fits = (c: CardData, n: (typeof names)[number]) =>
+    !!c.set_name && (!n.set || c.set === n.set.toLowerCase()) && (!n.collector || c.collector_number === n.collector);
   for (const n of names) {
-    const c = await getCachedByName(n.name);
-    if (c) { found.push(c); byRequest.set(n.name, c); }
+    const c = (n.cardId && (await getCachedById(n.cardId))) || (await getCachedByName(n.name));
+    if (c && fits(c, n)) { found.push(c); byRequest.set(n.name, c); }
     else todo.push(n);
   }
+  const ident = (c: (typeof names)[number]) =>
+    c.set && c.collector ? { set: c.set, collector_number: c.collector } : c.set ? { name: c.name, set: c.set } : { name: c.name };
+  const key = (o: any) => `${norm(o.name ?? '')}|${(o.set ?? '').toLowerCase()}|${o.collector_number ?? ''}`;
+  const sameName = (card: CardData, name: string) => {
+    const n = norm(name);
+    return norm(card.name) === n || norm(card.name.split(' // ')[0]) === norm(n.split(' // ')[0]) || !!card.faces?.some((f) => norm(f.name) === n);
+  };
   for (let i = 0; i < todo.length; i += 75) {
     const chunk = todo.slice(i, i + 75);
     onProgress?.(found.length, names.length);
@@ -157,25 +211,24 @@ export async function getCollection(
       continue;
     }
     try {
-      const identifiers = chunk.map((c) => ({ name: c.name }));
-      const res = await api('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers }) });
-      for (const raw of res.data) {
-        const card = slim(raw);
-        await remember(card);
-        memo(card);
-        found.push(card);
-      }
-      const notFound = new Set<string>((res.not_found ?? []).map((nf: any) => nf.name));
+      const res = await api('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers: chunk.map(ident) }) });
+      const got: CardData[] = res.data.map(slim);
+      const notFound = new Set<string>((res.not_found ?? []).map(key));
       for (const c of chunk) {
-        if (notFound.has(c.name)) {
-          // fallback: Scryfall's fuzzy matcher (typos, missing punctuation, front-face names)
-          const card = await getCard(c.name, { fuzzy: true });
-          if (card) { found.push(card); byRequest.set(c.name, card); }
-          else missing.push(c.name);
-        } else {
-          const card = memCards.get(norm(c.name)) ?? memCards.get(norm(c.name.split(' // ')[0]));
-          if (card) byRequest.set(c.name, card);
+        let card: CardData | undefined;
+        if (!notFound.has(key(ident(c)))) {
+          card = (c.set && c.collector && got.find((g) => g.set === c.set!.toLowerCase() && g.collector_number === c.collector))
+            || got.find((g) => sameName(g, c.name) && (!c.set || g.set === c.set.toLowerCase()))
+            || got.find((g) => sameName(g, c.name));
         }
+        // fallback: Scryfall's fuzzy matcher (typos, missing punctuation, front-face names, unknown set codes)
+        if (!card) card = await getCard(c.name, { fuzzy: true, fresh: true });
+        if (card) {
+          await remember(card);
+          memo(card);
+          found.push(card);
+          byRequest.set(c.name, card);
+        } else missing.push(c.name);
       }
     } catch {
       missing.push(...chunk.map((c) => c.name));
