@@ -1,9 +1,15 @@
 import { defineConfig } from 'vite';
 import preact from '@preact/preset-vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { execSync } from 'node:child_process';
+
+let sha = 'dev';
+try { sha = execSync('git rev-parse --short HEAD').toString().trim(); } catch { /* not a git checkout */ }
+const BUILD = `${sha} · ${new Date().toISOString().slice(0, 10)}`;
 
 export default defineConfig({
   base: './',
+  define: { __BUILD__: JSON.stringify(BUILD) },
   plugins: [
     preact(),
     VitePWA({

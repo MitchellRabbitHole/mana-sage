@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Route } from '../App';
 import { Icon } from '../icons';
 import { CardSearch, CardTile, ManaCost, Sheet, Stepper, useCard } from '../components';
@@ -60,7 +60,10 @@ const GROUPS: [string, (c?: CardData) => boolean][] = [
 ];
 
 export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void }) {
-  const [deck, setDeck] = useState<Deck | null>(null);
+  const [deck, setDeckState] = useState<Deck | null>(null);
+  // Always mutate the LATEST deck: async flows (import → download) outlive the render they started in.
+  const deckRef = useRef<Deck | null>(null);
+  const setDeck = (d: Deck) => { deckRef.current = d; setDeckState(d); };
   const [paste, setPaste] = useState(false);
   const [adding, setAdding] = useState(false);
   const [sel, setSel] = useState<string | null>(null);
@@ -70,7 +73,7 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
   if (!deck) return null;
 
   const update = async (fn: (d: Deck) => void) => {
-    const d = structuredClone(deck);
+    const d = structuredClone(deckRef.current!);
     fn(d);
     await saveDeck(d);
     setDeck(d);
@@ -81,7 +84,7 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
   const withRefs = names.filter((n) => hasRefs(n)).length;
   const size = deckSize(deck);
 
-  const prepare = async (d: Deck = deck) => {
+  const prepare = async (d: Deck = deckRef.current!) => {
     if (!isOnline()) { toast('Connect to the internet once to download card data', 'warn'); return; }
     setPrep({ label: 'Downloading card list', done: 0, total: 1 });
     await getNameCatalog();

@@ -51,7 +51,7 @@ export function Home({ nav }: { nav: (r: Route) => void }) {
           <div class="feature"><div class="ic"><Icon name="brain" size={18} /></div><div><b>Rules-based coach.</b> <span class="muted">Mulligans, land drops, mana-optimal casting, threat assessment, attacks & blocks — all explained.</span></div></div>
           <div class="feature"><div class="ic"><Icon name="wifiOff" size={18} /></div><div><b>Works offline.</b> <span class="muted">{cat ? `${cat.count.toLocaleString()} card names stored for offline lookup.` : 'Connect once to download the card name list.'}</span></div></div>
         </div>
-        <div class="tiny dim" style={{ textAlign: 'center' }}>Card data © Scryfall. Magic: The Gathering is © Wizards of the Coast. Unofficial fan tool.</div>
+        <div class="tiny dim" style={{ textAlign: 'center' }}>Card data © Scryfall. Magic: The Gathering is © Wizards of the Coast. Unofficial fan tool.<br />Version {__BUILD__}</div>
       </div>
     </div>
   );
