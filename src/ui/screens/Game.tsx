@@ -10,9 +10,11 @@ import { coach } from '../../engine/coach';
 import { openScanner } from '../Scanner';
 import { CardSheet, PlayerSheet, RecordPlaySheet, CombatSheet, BlockSheet, ZoneSheet } from './GameSheets';
 import { CoachTab } from './CoachTab';
+import { Battlefield } from './Board';
+import { BoardPhoto } from '../BoardPhoto';
 import * as idb from '../../data/db';
 
-type Tab = 'me' | 'table' | 'coach' | 'log';
+type Tab = 'board' | 'me' | 'coach' | 'log';
 const PHASES: { id: Phase; label: string }[] = [
   { id: 'upkeep', label: 'Upk' }, { id: 'draw', label: 'Draw' }, { id: 'main1', label: 'Main' },
   { id: 'combat', label: 'Combat' }, { id: 'main2', label: 'Main 2' }, { id: 'end', label: 'End' },
@@ -20,7 +22,8 @@ const PHASES: { id: Phase; label: string }[] = [
 
 export function GameScreen({ nav }: { nav: (r: Route) => void }) {
   const g = useGame()!;
-  const [tab, setTab] = useState<Tab>('me');
+  const [tab, setTab] = useState<Tab>('board');
+  const [photo, setPhoto] = useState<string | null>(null);
   const [playerSheet, setPlayerSheet] = useState<string | null>(null);
   const [cardSheet, setCardSheet] = useState<string | null>(null);
   const [record, setRecord] = useState<string | null>(null);
@@ -91,7 +94,7 @@ export function GameScreen({ nav }: { nav: (r: Route) => void }) {
 
       <div class="scroll grow" style={{ paddingBottom: 20 }}>
         {tab === 'me' && <MyBoard g={g} highlight={highlight} openCard={setCardSheet} openZone={(z) => setZone({ pid: my.id, zone: z })} onCombat={() => (isMyTurn(g) ? setCombat(true) : setBlocks(true))} headline={report.headline} goCoach={() => setTab('coach')} />}
-        {tab === 'table' && <Table g={g} openCard={setCardSheet} record={setRecord} openZone={(pid, z) => setZone({ pid, zone: z })} />}
+        {tab === 'board' && <Battlefield g={g} highlight={highlight} openCard={setCardSheet} openPlayer={setPlayerSheet} record={setRecord} photo={setPhoto} openZone={(pid, z) => setZone({ pid, zone: z })} />}
         {tab === 'coach' && <CoachTab g={g} report={report} openCard={setCardSheet} onAttack={() => setCombat(true)} onBlocks={() => setBlocks(true)} />}
         {tab === 'log' && (
           <div class="pad col gap6" style={{ paddingTop: 0 }}>
@@ -107,8 +110,8 @@ export function GameScreen({ nav }: { nav: (r: Route) => void }) {
       </div>
 
       <nav class="tabbar">
+        <TabBtn icon="board" label="Board" on={tab === 'board'} onClick={() => setTab('board')} />
         <TabBtn icon="hand" label="Me" on={tab === 'me'} onClick={() => setTab('me')} />
-        <TabBtn icon="users" label="Table" on={tab === 'table'} onClick={() => setTab('table')} />
         <div class="fab-wrap"><button class="fab" onClick={scanAction} aria-label="Scan"><Icon name="scan" size={28} stroke={2.4} /></button></div>
         <TabBtn icon="brain" label="Coach" on={tab === 'coach'} onClick={() => setTab('coach')} badge={report.advice.some((x) => x.kind === 'win' || x.kind === 'warn') ? '!' : undefined} />
         <TabBtn icon="list" label="Log" on={tab === 'log'} onClick={() => setTab('log')} />
@@ -117,6 +120,7 @@ export function GameScreen({ nav }: { nav: (r: Route) => void }) {
       {scanMenu && (
         <Sheet title="What are you scanning?" onClose={() => setScanMenu(false)}>
           <div class="col">
+            <button class="list-item" onClick={() => { setScanMenu(false); setPhoto(g.players.find((p) => !p.isMe && !p.eliminated)?.id ?? my.id); }}><Icon name="camera" /><div class="grow" style={{ textAlign: 'left' }}><b>Photo of the battlefield</b><div class="tiny dim">Updates a player's cards, tapped & untapped, from one picture</div></div></button>
             <button class="list-item" onClick={() => { setScanMenu(false); scanDraw(); }}><Icon name="hand" /><div class="grow" style={{ textAlign: 'left' }}><b>Card I drew</b><div class="tiny dim">Adds to your hand</div></div></button>
             {g.players.filter((p) => !p.isMe && !p.eliminated).map((p) => (
               <button key={p.id} class="list-item" onClick={() => { setScanMenu(false); setRecord(p.id); }}><PlayerDot color={p.color} /><div class="grow" style={{ textAlign: 'left' }}><b>{p.name} played…</b><div class="tiny dim">Spell, permanent, token or commander</div></div></button>
@@ -126,6 +130,7 @@ export function GameScreen({ nav }: { nav: (r: Route) => void }) {
         </Sheet>
       )}
       {playerSheet && <PlayerSheet g={g} pid={playerSheet} onClose={() => setPlayerSheet(null)} onRecord={() => { setRecord(playerSheet); setPlayerSheet(null); }} openZone={(z) => { setZone({ pid: playerSheet, zone: z }); setPlayerSheet(null); }} />}
+      {photo && <BoardPhoto g={g} pid={photo} onClose={() => setPhoto(null)} />}
       {cardSheet && <CardSheet g={g} iid={cardSheet} onClose={() => setCardSheet(null)} />}
       {record && <RecordPlaySheet g={g} pid={record} onClose={() => setRecord(null)} />}
       {combat && <CombatSheet g={g} report={report} onClose={() => setCombat(false)} />}
@@ -221,37 +226,4 @@ function MyBoard({ g, highlight, openCard, openZone, onCombat, headline, goCoach
     </div>
   );
   void playFromHand; void draw;
-}
-
-function Table({ g, openCard, record, openZone }: { g: Game; openCard: (iid: string) => void; record: (pid: string) => void; openZone: (pid: string, z: 'graveyard' | 'exile' | 'command') => void }) {
-  const ops = g.players.filter((p) => !p.isMe);
-  return (
-    <div class="pad col gap16" style={{ paddingTop: 0 }}>
-      {ops.map((p) => {
-        const creatures = p.battlefield.filter(isCreaturePerm);
-        const lands = p.battlefield.filter((x) => !isCreaturePerm(x) && info(x.name).isLand);
-        const other = p.battlefield.filter((x) => !isCreaturePerm(x) && !info(x.name).isLand);
-        return (
-          <div key={p.id} class="card col" style={{ borderTop: `3px solid ${p.color}`, opacity: p.eliminated ? 0.5 : 1 }}>
-            <div class="row">
-              <div class="grow">
-                <h3>{p.name}{p.eliminated ? ' (out)' : ''}</h3>
-                <div class="tiny dim">{p.life} life · {p.handCount} in hand · {lands.length} lands{p.commanders.length ? ` · ${p.commanders.join(', ')}` : ''}</div>
-              </div>
-              <button class="btn sm primary" onClick={() => record(p.id)}><Icon name="plus" size={16} />Play</button>
-            </div>
-            {creatures.length > 0 && <div class="cardgrid">{creatures.map((x) => <CardTile key={x.iid} name={x.name} perm={x} onClick={() => openCard(x.iid)} />)}</div>}
-            {other.length > 0 && <div class="cardgrid">{other.map((x) => <CardTile key={x.iid} name={x.name} perm={x} onClick={() => openCard(x.iid)} />)}</div>}
-            {lands.length > 0 && <div class="row wrap gap4">{lands.map((x) => <button key={x.iid} class="chip" style={x.tapped ? { opacity: 0.5 } : {}} onClick={() => openCard(x.iid)}>{x.name}</button>)}</div>}
-            {!p.battlefield.length && <div class="tiny dim">Nothing on the battlefield yet.</div>}
-            <div class="row">
-              <button class="btn xs grow" onClick={() => openZone(p.id, 'graveyard')}>Graveyard {p.graveyard.length}</button>
-              <button class="btn xs grow" onClick={() => openZone(p.id, 'exile')}>Exile {p.exile.length}</button>
-              <button class="btn xs grow" onClick={() => openZone(p.id, 'command')}>Command {p.command.length}</button>
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
 }

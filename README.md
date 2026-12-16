@@ -107,6 +107,36 @@ Located in `src/engine/coach.ts`. It needs no network and every recommendation i
 - **Library odds.** Probability that your next card is a land, ramp or draw, and the chance of a
   land within 2 draws.
 
+## Virtual battlefield & board photos
+
+The **Board** tab draws the whole table with real card images: each opponent's area on top
+(lands at the far edge, creatures toward the middle), yours below, then your hand. Tapped
+permanents are drawn sideways; identical lands stack as ×N; P/T, counters, tokens and
+commanders are badged.
+
+**Update from a photo** (camera icon on any player's area, or the scan button): take one
+overhead picture of that player's cards. On the phone, with no AI calls:
+
+1. **Find every card.** Several binary maps (colour edges, dark card borders, edge *density*
+   with morphological opening so playmat lines can't join cards together) give blobs; each blob
+   becomes a minimum-area rectangle that must have card proportions and edge support on all four
+   sides. Each side is then fitted as its own line, so a tilted phone (perspective) still gives
+   accurate corners. Two cards lying edge to edge are split at their seam, and a card's own
+   art box (also card-shaped) loses to the whole card.
+2. **Tapped or not.** A card lying sideways relative to its owner is tapped. Players on your left
+   and right see their cards sideways in your photo; this is set from the seating order and can
+   be changed.
+3. **Identify.** Artwork fingerprints against that player's known cards (your whole deck for
+   you), both ways up; otherwise the name bar is read with OCR and matched to the card catalog.
+4. **Review.** Numbered outlines on the photo and a list of proposed changes: tapped, untapped,
+   new (for you: moved from hand, command zone or library), not recognised. Cards that weren't
+   seen are kept unless you say otherwise, because they may be hidden under another card.
+
+Synthetic benchmark (`tests/board-bench.cjs`, 6 photos × 12–16 cards per scene): 523 of 528
+cards found (97–100% per scene: felt, wood, busy playmat, light table with glare, dim black mat,
+tilted camera, tightly packed cards); tapped/untapped correct for all 523; 519 identified.
+Stacked or heavily overlapping cards are not separated — spread them a little for the photo.
+
 ## Game tracking
 
 - 2–6 players. Life (±1/±5), poison, commander damage (adjusts life), opponent hand sizes, and
@@ -134,6 +164,8 @@ npm run build        # production PWA in dist/
 node tests/vision-bench.cjs    # recognition accuracy benchmark
 node tests/e2e-camera.cjs      # real scanner UI fed by a synthetic webcam video
 node tests/e2e-ui.cjs          # full UI walkthrough with screenshots → test-output/
+node tests/board-bench.cjs     # board-photo detection benchmark
+node tests/e2e-board.cjs       # virtual battlefield + board-photo update, end to end
 ```
 
 ### Layout
@@ -142,9 +174,12 @@ node tests/e2e-ui.cjs          # full UI walkthrough with screenshots → test-o
 src/
   data/      scryfall.ts (API + IndexedDB cache + name catalog), decks.ts (list parser), db.ts
   vision/    detect.ts, geometry.ts (homography warp), signature.ts, quality.ts,
-             ocr.ts (Tesseract), fuzzy.ts, references.ts, scanner.ts (fusion/session)
-  engine/    game.ts (state + rules), cardinfo.ts (oracle-text analysis), mana.ts, coach.ts
-  ui/        App, Scanner, components, screens/ (Home, Decks, Setup, Game, GameSheets, CoachTab, Settings)
+             ocr.ts (Tesseract), fuzzy.ts, references.ts, scanner.ts (fusion/session),
+             board.ts (find cards in a table photo), boardscan.ts (identify them)
+  engine/    game.ts (state + rules), cardinfo.ts (oracle-text analysis), mana.ts, coach.ts,
+             boardsync.ts (photo → game changes)
+  ui/        App, Scanner, BoardPhoto, components,
+             screens/ (Home, Decks, Setup, Game, Board, GameSheets, CoachTab, Settings)
 tests/       unit tests, vision benchmark, camera E2E, UI E2E
 ```
 

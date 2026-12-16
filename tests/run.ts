@@ -9,6 +9,7 @@ import { info } from '../src/engine/cardinfo';
 import { parseDecklist } from '../src/data/decks';
 import { bestMatches, buildIndex } from '../src/vision/fuzzy';
 import type { Deck } from '../src/types';
+import { planSync, applySync, seatSideways } from '../src/engine/boardsync';
 
 primeCache(CARDS);
 let passed = 0;
@@ -217,5 +218,48 @@ t('threat ranking', () => {
   assert.equal(th[0].topThreat!.name, 'Craterhoof Behemoth');
   const st = stats(g.players[1].battlefield[0]);
   assert.equal(st.p, 5);
+});
+console.log('board photo sync');
+t('seats: left/right players are sideways', () => {
+  const g = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'L', isMe: false }, { name: 'X', isMe: false }, { name: 'R', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  assert.deepEqual(g.players.map((p) => seatSideways(g, p.id)), [false, true, false, true]);
+});
+t('photo: tap changes, duplicates, new cards from hand, unseen kept', () => {
+  const g = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  draw(g, ['Forest', 'Forest', 'Llanowar Elves', 'Sol Ring']);
+  const my = me(g);
+  for (const c of [...my.hand].filter((c) => c.name === 'Forest')) playFromHand(g, c.iid);
+  playFromHand(g, my.hand.find((c) => c.name === 'Sol Ring')!.iid);
+  my.battlefield[0].tapped = true; // one Forest tapped
+  // photo: two forests (one sideways), Elves (new, from hand, upright); Sol Ring hidden; one unknown card
+  const plan = planSync(g, my.id, [
+    { id: 0, name: 'Forest', landscape: true }, { id: 1, name: 'Forest', landscape: false },
+    { id: 2, name: 'Llanowar Elves', landscape: false }, { id: 3, landscape: false },
+  ], false);
+  assert.deepEqual(plan.items.map((i) => i.kind), ['same', 'same', 'new', 'unknown']);
+  assert.equal(plan.items[2].source, 'hand');
+  assert.deepEqual(plan.missing.map((m) => [m.name, m.action]), [['Sol Ring', 'keep']]);
+  applySync(g, plan);
+  assert.equal(my.hand.length, 0);
+  assert.ok(my.battlefield.some((b) => b.name === 'Llanowar Elves' && !b.tapped));
+  assert.ok(my.battlefield.some((b) => b.name === 'Sol Ring'));
+  // next photo: everything untapped, Sol Ring to graveyard
+  const p2 = planSync(g, my.id, [{ id: 0, name: 'Forest', landscape: false }, { id: 1, name: 'Forest', landscape: false }, { id: 2, name: 'Llanowar Elves', landscape: true }], false);
+  assert.deepEqual(p2.items.map((i) => i.kind).sort(), ['same', 'tap', 'untap']);
+  p2.missing[0].action = 'graveyard';
+  applySync(g, p2);
+  assert.ok(my.battlefield.every((b) => b.name !== 'Forest' || !b.tapped));
+  assert.ok(my.battlefield.find((b) => b.name === 'Llanowar Elves')!.tapped);
+  assert.ok(my.graveyard.some((c) => c.name === 'Sol Ring'));
+});
+t('photo: opponent on my left — sideways means untapped', () => {
+  const g = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'L', isMe: false }, { name: 'X', isMe: false }, { name: 'R', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  const L = g.players[1];
+  const side = seatSideways(g, L.id);
+  const plan = planSync(g, L.id, [{ id: 0, name: 'Grizzly Bears', landscape: true }, { id: 1, name: 'Forest', landscape: false }], side);
+  applySync(g, plan);
+  assert.equal(L.battlefield.find((b) => b.name === 'Grizzly Bears')!.tapped, false);
+  assert.equal(L.battlefield.find((b) => b.name === 'Forest')!.tapped, true);
+  assert.equal(L.handCount, 5);
 });
 console.log(`\n${passed} tests passed`);

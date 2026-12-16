@@ -51,8 +51,8 @@ const OUT = process.argv[2] || 'test-output'; require('fs').mkdirSync(OUT, { rec
     const e = await import('/src/engine/game.ts');
     s.act((g) => { const o = g.players[1]; e.opponentPlay(g, o.id, 'Colossal Dreadmaw'); e.opponentPlay(g, o.id, 'Forest'); e.opponentPlay(g, g.players[2].id, 'Serra Angel'); e.createToken(g, g.players[2].id, { name: 'Treasure', types: 'Artifact — Treasure' }, 2); });
   });
-  await p.click('.tab >> text=Table'); await p.waitForTimeout(400);
-  await shot('09-table');
+  await p.click('.tab >> text=Board'); await p.waitForTimeout(400);
+  await shot('09-board');
   await p.click('.tab >> text=Me'); await p.waitForTimeout(300);
   await shot('10-me');
   await p.click('.handrow .mtg >> nth=3'); await p.waitForTimeout(400);
