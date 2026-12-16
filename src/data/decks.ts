@@ -12,15 +12,20 @@ export function parseDecklist(text: string): { entries: DeckEntry[]; commanders:
   const entries = new Map<string, DeckEntry>();
   const commanders: string[] = [];
   let section = '';
+  // blocks of card lines separated by blank lines (Moxfield puts the commander in its own last block)
+  const blocks: { name: string; qty: number }[][] = [[]];
+  let sawHeader = false;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (!line || line.startsWith('//') || line.startsWith('#')) {
+    if (!line) { if (blocks[blocks.length - 1].length) blocks.push([]); continue; }
+    if (line.startsWith('//') || line.startsWith('#')) {
       if (/commander/i.test(line)) section = 'commander';
       continue;
     }
-    if (/^(commander|commanders)\s*:?$/i.test(line)) { section = 'commander'; continue; }
+    if (/^(commander|commanders)\s*:?$/i.test(line)) { section = 'commander'; sawHeader = true; continue; }
     if (/^(deck|mainboard|main|sideboard|maybeboard|companion|creatures?|lands?|instants?|sorcery|sorceries|artifacts?|enchantments?|planeswalkers?|other)\s*(\(\d+\))?\s*:?$/i.test(line)) {
       section = /sideboard|maybeboard/i.test(line) ? 'skip' : 'deck';
+      sawHeader = true;
       continue;
     }
     if (section === 'skip') continue;
@@ -36,14 +41,28 @@ export function parseDecklist(text: string): { entries: DeckEntry[]; commanders:
     let set: string | undefined;
     let collector: string | undefined;
     if (sm) { name = sm[1].trim(); set = sm[2].toLowerCase(); collector = sm[3]; }
-    name = name.replace(/\s+/g, ' ');
+    name = normaliseName(name);
     if (!name) continue;
+    blocks[blocks.length - 1].push({ name, qty });
     if (isCmdr && !commanders.includes(name)) commanders.push(name);
     const prev = entries.get(name);
     if (prev) prev.qty += qty;
     else entries.set(name, { name, qty, set, collector });
   }
+  // Moxfield/plain export: no headers, commander(s) alone in a final block after a blank line
+  const filled = blocks.filter((b) => b.length);
+  if (!commanders.length && !sawHeader && filled.length >= 2) {
+    const last = filled[filled.length - 1];
+    if (last.length <= 2 && last.every((c) => c.qty === 1)) commanders.push(...last.map((c) => c.name));
+  }
   return { entries: [...entries.values()], commanders };
+}
+
+/** Tidy a card name: collapse spaces, and write split/double-faced cards as "A // B". */
+export function normaliseName(n: string): string {
+  n = n.replace(/\s+/g, ' ').trim();
+  const m = n.match(/^([^/]+?)\s*\/{1,2}\s*([^/]+)$/);
+  return m ? `${m[1].trim()} // ${m[2].trim()}` : n;
 }
 
 export function deckSize(d: Deck) {

@@ -55,6 +55,15 @@ t('parse moxfield style', () => {
   assert.ok(!entries.some((e) => e.name === 'Hill Giant'));
 });
 
+t('moxfield export: commander alone in last block, split card slash', () => {
+  const { entries, commanders } = parseDecklist('1 Sol Ring\n1 Dusk/Dawn\n2 Island\n2 Island\n\n1 Zinnia, Valley\'s Voice');
+  assert.deepEqual(commanders, ["Zinnia, Valley's Voice"]);
+  assert.ok(entries.some((e) => e.name === 'Dusk // Dawn'));
+  assert.equal(entries.find((e) => e.name === 'Island')!.qty, 4);
+  // a plain list with no blank line must not invent a commander
+  assert.deepEqual(parseDecklist('1 Sol Ring\n1 Forest').commanders, []);
+});
+
 console.log('fuzzy OCR matching');
 t('ocr errors', () => {
   const idx = buildIndex(CARDS.map((c) => c.name).concat(['Smothering Tithe', 'Swords of Doom', 'Sol Talisman']));

@@ -139,13 +139,14 @@ export async function getCard(name: string, opts: { set?: string; fuzzy?: boolea
 export async function getCollection(
   names: { name: string; set?: string; collector?: string }[],
   onProgress?: (done: number, total: number) => void,
-): Promise<{ found: CardData[]; missing: string[] }> {
+): Promise<{ found: CardData[]; missing: string[]; byRequest: Map<string, CardData> }> {
   const found: CardData[] = [];
   const missing: string[] = [];
+  const byRequest = new Map<string, CardData>();
   const todo: typeof names = [];
   for (const n of names) {
     const c = await getCachedByName(n.name);
-    if (c) found.push(c);
+    if (c) { found.push(c); byRequest.set(n.name, c); }
     else todo.push(n);
   }
   for (let i = 0; i < todo.length; i += 75) {
@@ -156,7 +157,7 @@ export async function getCollection(
       continue;
     }
     try {
-      const identifiers = chunk.map((c) => ({ name: c.name.split(' // ')[0] }));
+      const identifiers = chunk.map((c) => ({ name: c.name }));
       const res = await api('/cards/collection', { method: 'POST', body: JSON.stringify({ identifiers }) });
       for (const raw of res.data) {
         const card = slim(raw);
@@ -164,13 +165,24 @@ export async function getCollection(
         memo(card);
         found.push(card);
       }
-      for (const nf of res.not_found ?? []) missing.push(nf.name);
+      const notFound = new Set<string>((res.not_found ?? []).map((nf: any) => nf.name));
+      for (const c of chunk) {
+        if (notFound.has(c.name)) {
+          // fallback: Scryfall's fuzzy matcher (typos, missing punctuation, front-face names)
+          const card = await getCard(c.name, { fuzzy: true });
+          if (card) { found.push(card); byRequest.set(c.name, card); }
+          else missing.push(c.name);
+        } else {
+          const card = memCards.get(norm(c.name)) ?? memCards.get(norm(c.name.split(' // ')[0]));
+          if (card) byRequest.set(c.name, card);
+        }
+      }
     } catch {
       missing.push(...chunk.map((c) => c.name));
     }
   }
   onProgress?.(found.length, names.length);
-  return { found, missing };
+  return { found, missing, byRequest };
 }
 
 // ───────────────────────────── Name catalog ─────────────────────────────

@@ -86,10 +86,11 @@ export function DeckEditor({ id, nav }: { id: string; nav: (r: Route) => void })
     setPrep({ label: 'Downloading card list', done: 0, total: 1 });
     await getNameCatalog();
     setPrep({ label: 'Downloading card data', done: 0, total: d.entries.length });
-    const { found, missing } = await getCollection(d.entries.map((e) => ({ name: e.name, set: e.set })), (done, total) => setPrep({ label: 'Downloading card data', done, total }));
-    // normalise names to Scryfall canonical names
+    const { found, missing, byRequest } = await getCollection(d.entries.map((e) => ({ name: e.name, set: e.set })), (done, total) => setPrep({ label: 'Downloading card data', done, total }));
+    // normalise names to Scryfall canonical names (incl. fuzzy-matched ones)
     const canon = new Map(found.map((c) => [c.name.toLowerCase(), c.name]));
     found.forEach((c) => c.faces?.forEach((f) => canon.set(f.name.toLowerCase(), c.name)));
+    byRequest.forEach((c, req) => canon.set(req.toLowerCase(), c.name));
     await update((x) => {
       x.entries.forEach((e) => { const n = canon.get(e.name.toLowerCase()); if (n) e.name = n; });
       x.commanders = x.commanders.map((c) => canon.get(c.toLowerCase()) ?? c);
