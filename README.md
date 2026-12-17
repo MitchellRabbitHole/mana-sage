@@ -43,7 +43,9 @@ The pipeline is classic computer vision plus on-device OCR, with redundancy at e
    - Every frame is also tested **upside down**.
 4. **Constrained matching.** When scanning your hand or draws, only cards still in your library
    are candidates (about 60–100). This is the single biggest reliability win.
-5. **Offline OCR of the name bar** with Tesseract (WASM, bundled, precached). Strips are
+5. **Offline OCR of the name bar** with Tesseract (WASM, bundled, precached). If the artwork
+   doesn't settle which way up the card is, OCR alternates between upright and flipped reads, and
+   the shutter button reads both — so a card held **upside down** scans like one held upright. Strips are
    auto-polarised and contrast-stretched. The scanner cycles through three strip positions, then
    fuzzy-matches against your deck first and the full ~35k-name catalog second (tuned for
    l/I/1, O/0 and dropped-letter errors). This also lets it read **any opponent card**.
@@ -89,8 +91,16 @@ Located in `src/engine/coach.ts`. It needs no network and every recommendation i
   draw. After a mulligan it tells you which cards to put on the bottom (London mulligan).
 - **Land drop.** Prefers lands that add missing colours. Plays tap-lands on turns where the mana
   isn't needed.
+- **Turn order.** The coach follows the turn structure: untap, upkeep (only upkeep triggers are
+  mentioned), **draw**, then main phase. Nothing is suggested to cast or play before you've drawn
+  for the turn (except on the starting player's first turn in a two-player game, which skips the draw).
+  Lands and sorcery-speed spells are only suggested in a main phase.
 - **Mana-optimal casting.** An exact colour-constrained payment solver (hybrid, generic and
-  commander tax) searches every subset of your hand to maximise value. Ramp goes first, then
+  commander tax) searches every subset of your hand to maximise value. Lands are read from their
+  rules text, not just the colours they can ever make: a **filter land** such as Ferrous Lake
+  (`{T}: Add {C}. {1}, {T}: Add {U}{R}.`) alone gives one colourless mana; its coloured ability
+  needs another source to pay the {1}. **X spells** are only suggested when X is at least 1, with
+  the X you can afford. Ramp goes first, then
   draw, then removal. Non-haste creatures are suggested after combat.
 - **Situational card values.** Ramp counts for more early; draw counts for more when your hand is
   low. Removal is saved for real threats and aimed at the top one. **Board wipes are only
@@ -149,21 +159,28 @@ The **Board** tab draws the whole table with real card images: each opponent's a
 permanents are drawn sideways; identical lands stack as ×N; P/T, counters, tokens and
 commanders are badged.
 
-**Update from a photo** (camera icon on any player's area, or the scan button): take one
-overhead picture of that player's cards. On the phone, with no AI calls:
+**Update from a photo** (scan button → *Photo of the battlefield*, or the camera icon on one
+player's area): take one overhead picture of the **whole table** or of one player's cards. On the
+phone, with no AI calls:
 
 1. **Find every card.** Several binary maps (colour edges, dark card borders, edge *density*
    with morphological opening so playmat lines can't join cards together) give blobs; each blob
    becomes a minimum-area rectangle that must have card proportions and edge support on all four
    sides. Each side is then fitted as its own line, so a tilted phone (perspective) still gives
    accurate corners. Two cards lying edge to edge are split at their seam, and a card's own
-   art box (also card-shaped) loses to the whole card.
-2. **Tapped or not.** A card lying sideways relative to its owner is tapped. Players on your left
+   art box (also card-shaped) loses to the whole card. A **background model** (what most of the
+   photo looks like — carpet, glass, mat) rejects table texture, reflections and coasters that
+   happen to be card-shaped. **Card backs** (libraries) are recognised and ignored.
+2. **Whose card is it?** In a whole-table photo you sit at the bottom edge and the others follow
+   clockwise in turn order (two players: across the table). Each card belongs to the player
+   whose edge of the table is nearest. *Turn seats* rotates everyone if you took the photo from
+   another side, and each card's owner can be changed in the review.
+3. **Tapped or not.** A card lying sideways relative to its owner is tapped. Players on your left
    and right see their cards sideways in your photo; this is set from the seating order and can
    be changed.
-3. **Identify.** Artwork fingerprints against that player's known cards (your whole deck for
+4. **Identify.** Artwork fingerprints against that player's known cards (your whole deck for
    you), both ways up; otherwise the name bar is read with OCR and matched to the card catalog.
-4. **Review.** Numbered outlines on the photo and a list of proposed changes: tapped, untapped,
+5. **Review.** Numbered outlines on the photo and a list of proposed changes: tapped, untapped,
    new (for you: moved from hand, command zone or library), not recognised. Cards that weren't
    seen are kept unless you say otherwise, because they may be hidden under another card.
 
@@ -171,6 +188,9 @@ Synthetic benchmark (`tests/board-bench.cjs`, 6 photos × 12–16 cards per scen
 cards found (97–100% per scene: felt, wood, busy playmat, light table with glare, dim black mat,
 tilted camera, tightly packed cards); tapped/untapped correct for all 523; 519 identified.
 Stacked or heavily overlapping cards are not separated — spread them a little for the photo.
+Cards must lie flat: one propped up on a stand or leaning is seen in perspective and partly
+hidden, and is usually missed. Shoot from directly above with the whole table in frame; very
+low-contrast cards (a grey card on a grey/glass table) can be missed too.
 
 ## Game tracking
 

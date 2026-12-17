@@ -32,10 +32,14 @@ export interface FoundCard {
    * extends past it. Identification decides which reading is right.
    */
   alts: FoundCard[];
+  /** share of the card's area that differs from the table surface (background model) */
+  fg?: number;
+  /** share of the whole photo that differs from the table surface */
+  fgAll?: number;
 }
 
 interface RectC { cx: number; cy: number; dx: number; dy: number; hl: number; hs: number } // (dx,dy) unit long axis
-interface Work { w: number; h: number; L: Float32Array; mag: Float32Array; edgeT: number }
+interface Work { w: number; h: number; L: Float32Array; C: Float32Array; mag: Float32Array; edgeT: number }
 
 const ASPECT = 88 / 63;
 
@@ -51,6 +55,15 @@ export function findCards(img: ImageData, maxWork = 1300): FoundCard[] {
   const lo = Ls[Math.floor(Ls.length * 0.01)], hi = Ls[Math.floor(Ls.length * 0.99)];
   for (const p of [0.78, 0.88]) maps.push(threshold(W.mag, mags[Math.floor(mags.length * p)], true));
   for (const f of [0.16, 0.27, 0.4]) maps.push(threshold(W.L, lo + f * (hi - lo), false));
+  // Background model: the table surface (carpet, felt, wood, a mat) is usually most of the photo.
+  // Anything whose local brightness, texture or colour is unlike it is an object.
+  const fg = foreground(W, 3);
+  for (const m of [fg, foreground(W, 4.5)]) maps.push(close(m, W.w, W.h, 1));
+  let fgAll = 0;
+  for (let i = 0; i < fg.length; i++) fgAll += fg[i];
+  fgAll /= fg.length;
+  const fgValid = fgAll < 0.5;
+  const fgC = maps[maps.length - 2];
   // Edge *density*: card faces are full of detail, while stray lines on a
   // playmat are thin. Dense areas become solid blobs that thin lines can't bridge.
   const rad = Math.max(2, Math.round(minShort * 0.12));
@@ -63,19 +76,43 @@ export function findCards(img: ImageData, maxWork = 1300): FoundCard[] {
     for (const e of [rad, rad * 2]) maps.push(threshold(density(threshold(density(m, W.w, W.h, e), 0.999, true), W.w, W.h, e), 0.001, true));
   }
 
+  (globalThis as any).__boardDebug?.({ maps, w: W.w, h: W.h });
   let cands: (RectC & { score: number })[] = [];
-  for (const m of maps) {
-    for (const r0 of rectsFromMap(m, W.w, W.h, minShort, maxLong)) {
+  const why = (globalThis as any).__boardWhy as { x: number; y: number; log: (s: string) => void } | undefined;
+  const near = (r: RectC) => why && Math.hypot(r.cx * k - why.x, r.cy * k - why.y) < Math.max(r.hs * k, 40);
+  const fmt = (r: RectC) => `c=(${Math.round(r.cx * k)},${Math.round(r.cy * k)}) ${Math.round(r.hl * 2 * k)}x${Math.round(r.hs * 2 * k)}`;
+  maps.forEach((m, mi) => {
+    for (const r0 of rectsFromMap(m, W.w, W.h, minShort, maxLong, 0.8, why ? (r, reason) => near(r) && why.log(`map${mi} blob ${fmt(r)} rejected: ${reason}`) : undefined)) {
       const r = refine(r0, W, Math.max(3, rad * 2));
       const aspect = r.hl / r.hs;
+      if (near(r0)) why!.log(`map${mi} rect ${fmt(r0)} → refined ${fmt(r)} aspect ${aspect.toFixed(2)}`);
       if (aspect < 1.12 || aspect > 1.72) continue;
-      for (const rr of splitSeams(r, W)) {
-        const s = evidence(rr, W);
+      for (let rr of splitSeams(r, W)) {
+        if (fgValid) {
+          // pull sides that stick out over the table surface back onto the object
+          const t = fgSnap(rr, fgC, W);
+          if (t !== rr && t.hl / t.hs > 1.12 && t.hl / t.hs < 1.72 && evidence(t, W) > 0) {
+            if (near(rr)) why!.log(`   snapped to the object: ${fmt(t)}`);
+            rr = t;
+          }
+        }
+        let s = evidence(rr, W);
+        // a box whose sides run over bare table instead of along the object is a poor fit
+        if (fgValid && s > 0) s *= 0.6 + 0.4 * rimFg(rr, fgC, W);
+        if (near(rr)) why!.log(`   evidence ${s.toFixed(2)} ${fmt(rr)}`);
         if (s > 0) cands.push({ ...rr, score: s });
       }
     }
-  }
+  });
   cands = nms(cands);
+  // When the table surface is a clear majority of the photo, a "card" that looks just like the
+  // surface (carpet texture, a reflection, an empty patch of mat) is not a card.
+  if (fgValid) {
+    const drop = cands.filter((c) => fgFrac(c, fg, W) < 0.15);
+    if (why) drop.filter(near).forEach((c) => why.log(`dropped (looks like the table): ${fmt(c)}`));
+    cands = cands.filter((c) => !drop.includes(c));
+  }
+  if (why) cands.filter(near).forEach((c) => why.log(`after NMS: ${fmt(c)} score ${c.score.toFixed(2)}`));
   // size consistency: drop rectangles far smaller/larger than the typical card
   if (cands.length >= 3) {
     const areas = cands.map((c) => c.hl * c.hs).sort((a, b) => a - b);
@@ -84,6 +121,8 @@ export function findCards(img: ImageData, maxWork = 1300): FoundCard[] {
   }
   return cands.map((c) => {
     const f = toFound(c, c.score, k, W);
+    f.fg = fgFrac(c, fg, W);
+    f.fgAll = fgAll;
     for (const sign of [-1, 1]) {
       // candidate's long side becomes the card's width; card extends along the candidate's short axis
       const sx = -c.dy, sy = c.dx;
@@ -117,8 +156,11 @@ function prepareWork(img: ImageData, maxWork: number): Work {
       const o = y * w + x; R[o] = r / n; G[o] = g / n; B[o] = b / n;
     }
   }
-  const L = new Float32Array(w * h);
-  for (let i = 0; i < L.length; i++) L[i] = 0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i];
+  const L = new Float32Array(w * h), C = new Float32Array(w * h);
+  for (let i = 0; i < L.length; i++) {
+    L[i] = 0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i];
+    C[i] = Math.max(R[i], G[i], B[i]) - Math.min(R[i], G[i], B[i]);
+  }
   const mag = new Float32Array(w * h);
   for (const C of [R, G, B]) {
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
@@ -130,7 +172,7 @@ function prepareWork(img: ImageData, maxWork: number): Work {
     }
   }
   const ms = sortedSample(mag);
-  return { w, h, L, mag, edgeT: Math.max(60, ms[Math.floor(ms.length * 0.8)]) };
+  return { w, h, L, C, mag, edgeT: Math.max(60, ms[Math.floor(ms.length * 0.8)]) };
 }
 
 function sortedSample(a: Float32Array): Float32Array {
@@ -144,6 +186,123 @@ function threshold(a: Float32Array, t: number, above: boolean): Uint8Array {
   const m = new Uint8Array(a.length);
   for (let i = 0; i < a.length; i++) m[i] = (above ? a[i] > t : a[i] < t) ? 1 : 0;
   return m;
+}
+
+function boxMean(a: Float32Array, w: number, h: number, r: number): Float32Array {
+  const I = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) { row += a[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row; }
+  }
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      out[y * w + x] = (I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0]) / ((y1 - y0) * (x1 - x0));
+    }
+  }
+  return out;
+}
+
+function fgFrac(r: RectC, fg: Uint8Array, W: Work): number {
+  const sx = -r.dy, sy = r.dx;
+  let n = 0, on = 0;
+  for (let a = -0.9; a <= 0.9; a += 0.1) for (let b = -0.9; b <= 0.9; b += 0.1) {
+    const x = Math.round(r.cx + r.dx * r.hl * a + sx * r.hs * b), y = Math.round(r.cy + r.dy * r.hl * a + sy * r.hs * b);
+    if (x < 0 || y < 0 || x >= W.w || y >= W.h) continue;
+    n++; on += fg[y * W.w + x];
+  }
+  return n ? on / n : 0;
+}
+
+/** Lowest, over the four sides, share of object pixels in a thin strip just inside the side. */
+function rimFg(r: RectC, fg: Uint8Array, W: Work): number {
+  const sx = -r.dy, sy = r.dx;
+  let worst = 1;
+  for (let side = 0; side < 4; side++) {
+    const alongLong = side < 2;
+    const sign = side % 2 === 0 ? -1 : 1;
+    let on = 0, n = 0;
+    for (const inset of [0.02, 0.05]) for (let k = 0; k < 16; k++) {
+      const t = -0.85 + 1.7 * (k + 0.5) / 16;
+      const a = alongLong ? sign * (1 - inset * r.hs / r.hl) : t, b = alongLong ? t : sign * (1 - inset);
+      const x = Math.round(r.cx + r.dx * r.hl * a + sx * r.hs * b), y = Math.round(r.cy + r.dy * r.hl * a + sy * r.hs * b);
+      if (x < 0 || y < 0 || x >= W.w || y >= W.h) continue;
+      n++; on += fg[y * W.w + x];
+    }
+    worst = Math.min(worst, n ? on / n : 0);
+  }
+  return worst;
+}
+
+/** Move each side inward while it lies on the table surface rather than the object (≤ 22%). */
+function fgSnap(r: RectC, fg: Uint8Array, W: Work): RectC {
+  const lx = r.dx, ly = r.dy, sx = -r.dy, sy = r.dx;
+  const off = [-r.hl, r.hl, -r.hs, r.hs];
+  const frac = (side: number, o: number) => {
+    const alongLong = side < 2;
+    const nx = alongLong ? lx : sx, ny = alongLong ? ly : sy;
+    const tx = alongLong ? sx : lx, ty = alongLong ? sy : ly;
+    const t0 = alongLong ? off[2] : off[0], t1 = alongLong ? off[3] : off[1];
+    let on = 0, n = 0;
+    for (let k = 0; k < 20; k++) {
+      const t = t0 + (t1 - t0) * (0.1 + 0.8 * (k + 0.5) / 20);
+      const x = Math.round(r.cx + nx * o + tx * t), y = Math.round(r.cy + ny * o + ty * t);
+      if (x < 0 || y < 0 || x >= W.w || y >= W.h) continue;
+      n++; on += fg[y * W.w + x];
+    }
+    return n ? on / n : 0;
+  };
+  let moved = false;
+  for (let iter = 0; iter < 2; iter++) for (let side = 0; side < 4; side++) {
+    const dir = side % 2 === 0 ? 1 : -1; // inward
+    const max = Math.round((side < 2 ? r.hl : r.hs) * 0.22);
+    let d = 0;
+    while (d < max && frac(side, off[side] + dir * d) < 0.55) d++;
+    if (d >= max || d === 0) continue;
+    off[side] += dir * d;
+    moved = true;
+  }
+  if (!moved) return r;
+  const cl = (off[0] + off[1]) / 2, cs = (off[2] + off[3]) / 2;
+  const hl = (off[1] - off[0]) / 2, hs = (off[3] - off[2]) / 2;
+  const out: RectC = { cx: r.cx + lx * cl + sx * cs, cy: r.cy + ly * cl + sy * cs, dx: lx, dy: ly, hl, hs };
+  return hs > hl ? { cx: out.cx, cy: out.cy, dx: sx, dy: sy, hl: hs, hs: hl } : out;
+}
+
+function medMad(a: Float32Array): [number, number] {
+  const s = sortedSample(a);
+  const med = s[s.length >> 1];
+  const dev = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i++) dev[i] = Math.abs(s[i] - med);
+  dev.sort();
+  return [med, Math.max(1, dev[dev.length >> 1] * 1.4826)];
+}
+
+/** Pixels unlike the dominant surface (robust z-score of local mean, texture and colour). */
+function foreground(W: Work, z: number): Uint8Array {
+  const { w, h, L, C } = W;
+  const m = boxMean(L, w, h, 2);
+  const L2 = new Float32Array(L.length);
+  for (let i = 0; i < L.length; i++) L2[i] = L[i] * L[i];
+  const m2 = boxMean(L2, w, h, 2);
+  const sd = new Float32Array(L.length);
+  for (let i = 0; i < L.length; i++) sd[i] = Math.sqrt(Math.max(0, m2[i] - m[i] * m[i]));
+  const c = boxMean(C, w, h, 2);
+  const [mm, ma] = medMad(m), [sm, sa] = medMad(sd), [cm, ca] = medMad(c);
+  const out = new Uint8Array(L.length);
+  for (let i = 0; i < out.length; i++) {
+    const s = Math.max(Math.abs(m[i] - mm) / ma, Math.abs(sd[i] - sm) / sa * 0.8, (c[i] - cm) / ca);
+    out[i] = s > z ? 1 : 0;
+  }
+  return out;
+}
+
+/** Morphological closing (fills small gaps inside objects). */
+function close(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const dil = threshold(density(m, w, h, r), 0.001, true);
+  return threshold(density(dil, w, h, r), 0.999, true);
 }
 
 function density(m: Uint8Array, w: number, h: number, r: number): Float32Array {
@@ -208,7 +367,7 @@ function refine(r: RectC, W: Work, R: number): RectC {
 }
 
 // ───────────────────────── blobs → rectangles ─────────────────────────
-function rectsFromMap(m: Uint8Array, w: number, h: number, minShort: number, maxLong: number): RectC[] {
+function rectsFromMap(m: Uint8Array, w: number, h: number, minShort: number, maxLong: number, minFill: number, dbg?: (r: RectC, reason: string) => void): RectC[] {
   const seen = new Uint8Array(w * h);
   const stack = new Int32Array(w * h);
   const rowMin = new Int32Array(h), rowMax = new Int32Array(h), rowOn = new Uint8Array(h);
@@ -243,8 +402,8 @@ function rectsFromMap(m: Uint8Array, w: number, h: number, minShort: number, max
     const r = minAreaRect(hull);
     if (!r) continue;
     const aspect = r.hl / r.hs;
-    if (aspect < 1.12 || aspect > 1.72 || r.hs * 2 < minShort || r.hl * 2 > maxLong) continue;
-    if (polyArea(hull) / (4 * r.hl * r.hs) < 0.8) continue;
+    if (aspect < 1.12 || aspect > 1.72 || r.hs * 2 < minShort || r.hl * 2 > maxLong) { dbg?.(r, `aspect ${aspect.toFixed(2)} size ${Math.round(r.hl * 2)}x${Math.round(r.hs * 2)}`); continue; }
+    if (polyArea(hull) / (4 * r.hl * r.hs) < minFill) { dbg?.(r, `fill ${(polyArea(hull) / (4 * r.hl * r.hs)).toFixed(2)}`); continue; }
     out.push(r);
   }
   return out;

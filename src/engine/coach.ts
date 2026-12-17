@@ -5,7 +5,7 @@
  */
 import type { Game, Permanent, Player } from '../types';
 import { info, type CardInfo } from './cardinfo';
-import { type Color, type Cost, type ManaSource, pay, costTotal, colorsOfCost } from './mana';
+import { type Color, type Cost, type ManaSource, pay, costTotal, colorsOfCost, manaSummary } from './mana';
 import { me, isCreaturePerm, keywordsOf, stats, commanderTax, active, isMyTurn } from './game';
 
 export type AdviceKind = 'mulligan' | 'land' | 'cast' | 'attack' | 'hold' | 'block' | 'draw' | 'threat' | 'warn' | 'info' | 'win';
@@ -54,9 +54,25 @@ export function manaSources(p: Player, opts: { includeTapped?: boolean } = {}): 
     const i = info(x.name);
     if (!i.isManaSource) continue;
     if (!i.isLand && i.isCreature && x.summoningSick && !i.keywords.has('haste')) continue;
-    out.push({ id: x.iid, name: x.name, colors: i.manaColors.length ? i.manaColors : ['C'], amount: i.manaAmount || 1, isLand: i.isLand });
+    out.push(sourceOf(x.iid, i));
   }
   return out;
+}
+
+/** Colours a source can help with, counting a filter land's output. */
+const fixColors = (i: CardInfo): Color[] => [...new Set([...i.manaColors, ...(i.manaFilter?.out.flat() ?? [])])].filter((c) => c !== 'C');
+
+export function sourceOf(id: string, i: CardInfo): ManaSource {
+  const plain = i.manaAmount > 0;
+  return { id, name: i.name, colors: plain ? (i.manaColors.length ? i.manaColors : ['C']) : [], amount: plain ? i.manaAmount : 0, isLand: i.isLand, filter: i.manaFilter };
+}
+
+/** Largest X (≥ 1) this cost can be paid with, or 0. */
+function maxX(cost: Cost, sources: ManaSource[]): number {
+  if (!cost.x) return 0;
+  let x = 0;
+  while (x < 30 && pay(cost, sources, x + 1)) x++;
+  return x;
 }
 
 function sumCost(costs: Cost[]): Cost {
@@ -156,8 +172,8 @@ export function mulliganAdvice(g: Game): Advice {
   const L = lands.length;
   const ramp = hand.filter((i) => !i.isLand && i.isRamp);
   const cheap = hand.filter((i) => !i.isLand && i.cmc <= 3);
-  const landColors = new Set<Color>(lands.flatMap((i) => i.manaColors));
-  ramp.forEach((r) => r.manaColors.forEach((c) => landColors.add(c)));
+  const landColors = new Set<Color>(lands.flatMap((i) => fixColors(i)));
+  ramp.forEach((r) => fixColors(r).forEach((c) => landColors.add(c)));
   const castableEarly = cheap.filter((i) => [...colorsOfCost(i.cost)].every((c) => landColors.has(c)));
   const why: string[] = [];
   let score = 0;
@@ -241,11 +257,12 @@ function spellValue(i: CardInfo, ctx: Ctx, isCommander: boolean): { v: number; w
 }
 
 // ───────────────────────── cast planning ─────────────────────────
-interface Option { iid: string; name: string; info: CardInfo; cost: Cost; v: number; why: string; fromCommand: boolean }
+interface Option { iid: string; name: string; info: CardInfo; cost: Cost; v: number; why: string; fromCommand: boolean; x?: number }
 
 function bestSubset(options: Option[], sources: ManaSource[]): Option[] {
   // exhaustive for ≤ 12 options, greedy by value density otherwise
   const opts = options.slice().sort((a, b) => b.v - a.v);
+  const maxMana = manaSummary(sources).total;
   if (opts.length <= 12) {
     let best: Option[] = [];
     let bestV = 0;
@@ -254,7 +271,7 @@ function bestSubset(options: Option[], sources: ManaSource[]): Option[] {
       let v = 0, tot = 0;
       const pick: Option[] = [];
       for (let k = 0; k < n; k++) if (mask & (1 << k)) { pick.push(opts[k]); v += opts[k].v; tot += costTotal(opts[k].cost); }
-      if (v <= bestV || tot > sources.reduce((s, x) => s + x.amount, 0)) continue;
+      if (v <= bestV || tot > maxMana) continue;
       if (pay(sumCost(pick.map((p) => p.cost)), sources)) { best = pick; bestV = v; }
     }
     return best;
@@ -268,16 +285,16 @@ function chooseLand(my: Player, hand: { iid: string; i: CardInfo }[], sources: M
   const lands = hand.filter((h) => h.i.isLand);
   if (!lands.length) return null;
   const have = new Set<Color>(sources.flatMap((s) => s.colors));
-  my.battlefield.forEach((x) => info(x.name).manaColors.forEach((c) => have.add(c)));
+  my.battlefield.forEach((x) => fixColors(info(x.name)).forEach((c) => have.add(c)));
   const needed = new Map<Color, number>();
   for (const h of hand) if (!h.i.isLand) for (const c of colorsOfCost(h.i.cost)) if (!have.has(c)) needed.set(c, (needed.get(c) ?? 0) + 1);
   let best: { iid: string; name: string; why: string; s: number } | null = null;
   for (const l of lands) {
     let s = 0;
     const why: string[] = [];
-    const fixes = l.i.manaColors.filter((c) => needed.has(c));
+    const fixes = fixColors(l.i).filter((c) => needed.has(c));
     if (fixes.length) { s += 5 + fixes.reduce((a, c) => a + (needed.get(c) ?? 0), 0); why.push(`gives ${fixes.join('/')} you're missing`); }
-    s += l.i.manaColors.length * 0.5;
+    s += fixColors(l.i).length * 0.5;
     if (l.i.entersTapped) {
       if (wantCast) { s -= 3; why.push('enters tapped (costs you tempo now)'); }
       else { s += 2; why.push("enters tapped — play it now since you won't use all your mana"); }
@@ -434,9 +451,7 @@ export function coach(g: Game): CoachReport {
   const my = me(g);
   const th = threats(g);
   const sources = manaSources(my);
-  const colors: Record<string, number> = {};
-  for (const s of sources) for (const c of s.colors) colors[c] = (colors[c] ?? 0) + s.amount;
-  const total = sources.reduce((s, x) => s + x.amount, 0);
+  const { total, colors } = manaSummary(sources);
   const advice: Advice[] = [];
   const od = odds(g);
   const report: CoachReport = { headline: '', advice, threats: th, mana: { total, colors, sources }, odds: od };
@@ -466,32 +481,49 @@ export function coach(g: Game): CoachReport {
   if (ctx.oppMaxPower >= my.life) advice.push({ id: 'lethal-risk', kind: 'warn', priority: 95, title: 'You are facing lethal on board', why: [`An opponent has ${ctx.oppMaxPower} power vs your ${my.life} life. Keep blockers / hold interaction / consider a wipe.`] });
 
   if (myTurn) {
-    const phase = g.phase;
-    if (phase === 'upkeep' || phase === 'draw' || phase === 'untap') {
-      advice.push({ id: 'draw', kind: 'draw', priority: 80, title: 'Draw for turn — scan the card', why: [`${Math.round(od.land * 100)}% chance it's a land. ${od.library} cards left in library.`] });
-    }
+    let phase = g.phase;
+    const beforeMain = phase === 'upkeep' || phase === 'draw' || phase === 'untap';
+    if (beforeMain && !g.drewThisTurn) {
+      // Turn order: untap → upkeep (triggers) → draw. Nothing else is planned until the draw is done.
+      const upkeep = my.battlefield.filter((x) => /at the beginning of (your|each) upkeep/.test(info(x.name).text.toLowerCase()));
+      if (upkeep.length && phase !== 'draw') advice.push({ id: 'upkeep', kind: 'info', priority: 97, title: `Upkeep: resolve ${upkeep.map((u) => u.name).join(', ')}`, why: ['These trigger at the beginning of your upkeep, before you draw.'], cardIids: upkeep.map((u) => u.iid) });
+      advice.push({ id: 'draw', kind: 'draw', priority: 96, title: 'Draw for turn — scan the card', why: [`${Math.round(od.land * 100)}% chance it's a land. ${od.library} cards left in library.`, 'Land drops, spells and attacks are planned once you have drawn.'] });
+      phase = 'untap'; // nothing below applies yet
+    } else if (beforeMain) phase = 'main1'; // already drew: you're heading into your main phase
+
     // land drop
     const landDropAvailable = my.landsPlayedThisTurn === 0;
     let srcWithLand = sources;
     let landPick: ReturnType<typeof chooseLand> = null;
-    if (landDropAvailable && (phase === 'main1' || phase === 'main2' || phase === 'upkeep' || phase === 'draw')) {
+    const inMain = phase === 'main1' || phase === 'main2';
+    if (landDropAvailable && inMain) {
       landPick = chooseLand(my, hand, sources, hand.some((h) => !h.i.isLand));
       if (landPick) {
         const li = info(landPick.name);
-        if (!li.entersTapped) srcWithLand = [...sources, { id: landPick.iid, name: landPick.name, colors: li.manaColors.length ? li.manaColors : ['C'], amount: li.manaAmount || 1, isLand: true }];
+        if (!li.entersTapped) srcWithLand = [...sources, sourceOf(landPick.iid, li)];
         advice.push({ id: 'land', kind: 'land', priority: 85, title: `Play ${landPick.name}`, why: [landPick.why], cardIids: [landPick.iid], playIid: landPick.iid });
       }
-    } else if (landDropAvailable && !hand.some((h) => h.i.isLand) && phase !== 'end') {
+    } else if (landDropAvailable && inMain && !hand.some((h) => h.i.isLand)) {
       advice.push({ id: 'noland', kind: 'info', priority: 30, title: 'No land in hand', why: [`${Math.round(od.nextLandIn2 * 100)}% to find one in your next 2 draws. Prioritise card draw and ramp.`] });
     }
 
     // cast plan
-    if (phase === 'main1' || phase === 'main2' || phase === 'upkeep' || phase === 'draw') {
+    if (inMain) {
       const options: Option[] = [];
       for (const h of hand) {
         if (h.i.isLand || !h.i.card) continue;
-        const { v, why } = spellValue(h.i, ctx, false);
-        options.push({ iid: h.iid, name: h.i.name, info: h.i, cost: h.i.cost, v, why, fromCommand: false });
+        let { v, why } = spellValue(h.i, ctx, false);
+        let cost = h.i.cost;
+        let x = 0;
+        if (cost.x) {
+          // X spells are only worth casting with X ≥ 1; plan for the biggest X we can afford
+          x = maxX(cost, srcWithLand);
+          if (!x) continue;
+          cost = { ...cost, generic: cost.generic + cost.x * x, x: 0 };
+          v += x * (h.i.isDraw ? 1.2 : 0.9);
+          why = `${why} (X = ${x})`;
+        }
+        options.push({ iid: h.iid, name: h.i.name, info: h.i, cost, v, why, fromCommand: false, x });
       }
       for (const c of my.command) {
         const i = info(c.name);
@@ -511,27 +543,27 @@ export function coach(g: Game): CoachReport {
         const post = phase === 'main1' && o.info.isCreature && !o.info.keywords.has('haste') && !o.info.isRamp && !o.info.isAnthem;
         advice.push({
           id: 'cast-' + o.iid, kind: 'cast', priority: p--,
-          title: `${post ? 'After combat: cast' : 'Cast'} ${o.name}${o.fromCommand ? ' (commander)' : ''}`,
+          title: `${post ? 'After combat: cast' : 'Cast'} ${o.name}${o.x ? ` with X = ${o.x}` : ''}${o.fromCommand ? ' (commander)' : ''}`,
           why: [o.why + (sorc ? '' : ' — instant speed, can also wait for end of turn')],
           cardIids: [o.iid], playIid: o.iid,
         });
       }
       const spent = plan.reduce((s, o) => s + costTotal(o.cost), 0);
-      const left = srcWithLand.reduce((s, x) => s + x.amount, 0) - spent;
+      const left = manaSummary(srcWithLand).total - spent;
       // instant-speed interaction to hold
       const holds = options.filter((o) => (o.info.isCounter || (o.info.isInstantSpeed && (o.info.isRemoval || o.info.isProtection))) && !plan.includes(o));
       for (const h of holds) {
         const affordable = costTotal(h.cost) <= left;
         advice.push({ id: 'hold-' + h.iid, kind: 'hold', priority: 50, title: `${affordable ? 'Hold up' : 'Keep in hand'}: ${h.name}`, why: [affordable ? `Leave ${h.info.card?.mana_cost || costTotal(h.cost)} open on opponents' turns.` : 'Not enough mana left this turn — plan to hold it up next turn.'], cardIids: [h.iid] });
       }
-      if (!plan.length && options.length && phase !== 'upkeep') {
+      if (!plan.length && hand.some((h) => !h.i.isLand)) {
         const castable = options.filter((o) => pay(o.cost, srcWithLand));
-        if (!castable.length) advice.push({ id: 'nocast', kind: 'info', priority: 40, title: 'Nothing castable right now', why: [`You have ${srcWithLand.reduce((s, x) => s + x.amount, 0)} mana available.`] });
+        if (!castable.length) advice.push({ id: 'nocast', kind: 'info', priority: 40, title: 'Nothing castable right now', why: [`You have ${manaSummary(srcWithLand).total} mana available.`] });
       }
     }
 
     // attack
-    if (phase === 'main1' || phase === 'combat') {
+    if ((phase === 'main1' || phase === 'combat') && g.turn > 0) {
       const atk = planAttack(g, th);
       if (atk) {
         report.attack = atk;
@@ -554,7 +586,7 @@ export function coach(g: Game): CoachReport {
     // opponent's turn
     const a = active(g);
     const counters = hand.filter((h) => h.i.isCounter && pay(h.i.cost, sources));
-    const instants = hand.filter((h) => h.i.isInstantSpeed && !h.i.isCounter && !h.i.isLand && pay(h.i.cost, sources));
+    const instants = hand.filter((h) => h.i.isInstantSpeed && !h.i.isCounter && !h.i.isLand && pay(h.i.cost, sources, h.i.cost.x ? 1 : 0));
     if (counters.length) advice.push({ id: 'ctr', kind: 'hold', priority: 70, title: `${counters.map((c) => c.i.name).join(', ')} ready`, why: [`Counter only a game-changing spell from ${a.name} (wincon, board wipe that hurts you, or a big engine).`] });
     for (const h of instants) {
       const top = th[0]?.topThreat;

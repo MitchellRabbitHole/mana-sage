@@ -57,6 +57,50 @@ export function seatSideways(g: Game, pid: string): boolean {
   return (angle > 45 && angle < 135) || (angle > 225 && angle < 315);
 }
 
+/**
+ * Where each player sits in a whole-table photo, as an angle around the table: 0 = bottom
+ * edge of the photo (you, by default), 90 = left, 180 = top, 270 = right. The others follow
+ * clockwise in turn order (the next player sits on your left). `rotation` (quarter turns)
+ * moves everyone round, for photos taken from another side of the table.
+ */
+export function tableSeats(g: Game, rotation = 0): Record<string, number> {
+  const live = g.players.filter((p) => !p.eliminated);
+  const n = live.length;
+  const mi = Math.max(0, live.findIndex((p) => p.isMe));
+  const out: Record<string, number> = {};
+  live.forEach((p, i) => {
+    const k = (i - mi + n) % n;
+    out[p.id] = ((360 * k) / n + rotation * 90) % 360;
+  });
+  return out;
+}
+
+/** Players on the left and right edges see their own cards sideways in the photo. */
+export const seatIsSideways = (angle: number) => (angle > 45 && angle < 135) || (angle > 225 && angle < 315);
+
+export function seatLabel(angle: number) {
+  return angle < 45 || angle >= 315 ? 'bottom' : angle < 135 ? 'left' : angle < 225 ? 'top' : 'right';
+}
+
+/**
+ * The player whose edge of the table is nearest a card at (u, v) — photo coordinates as
+ * fractions 0..1; `aspect` is the photo's width / height. Each seat owns the band along its
+ * edge, so a row of cards spread right across the bottom still belongs to the bottom player.
+ */
+export function nearestSeat(seats: Record<string, number>, u: number, v: number, aspect = 1): string {
+  const x = (u - 0.5) * aspect, y = v - 0.5;
+  const hw = aspect / 2, hh = 0.5;
+  let best = '', bd = Infinity;
+  for (const [pid, a] of Object.entries(seats)) {
+    const t = (a * Math.PI) / 180;
+    const dx = -Math.sin(t), dy = Math.cos(t); // direction from the centre towards the seat
+    const reach = hw * Math.abs(dx) + hh * Math.abs(dy); // how far the photo extends that way
+    const d = reach - (x * dx + y * dy);
+    if (d < bd - 1e-9) { bd = d; best = pid; }
+  }
+  return best;
+}
+
 export function planSync(g: Game, pid: string, sightings: Sighted[], sideways: boolean): SyncPlan {
   const p = player(g, pid);
   const pool = p.battlefield.map((x) => ({ iid: x.iid, name: x.name, tapped: x.tapped, used: false }));

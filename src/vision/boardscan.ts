@@ -5,6 +5,7 @@
  *   if not sure: read the name bar (OCR) and fuzzy-match the name catalog.
  */
 import { findCards } from './board';
+import { cardBackScore } from './cardback';
 import { expandIfInnerFrame } from './detect';
 import { warp, type Quad } from './geometry';
 import { computeSignature, SIG_H, SIG_W } from './signature';
@@ -24,6 +25,8 @@ export interface Sighting {
   alternatives: string[];
   ocrText?: string;
   thumb: string;
+  /** the back of a card: a library, or a face-down card — never a battlefield change */
+  back?: boolean;
 }
 
 export interface AnalyzeOptions {
@@ -52,6 +55,10 @@ export async function analyzePhoto(img: ImageData, o: AnalyzeOptions): Promise<S
     o.onProgress?.('Identifying cards', i, found.length);
     await tick();
     const f = found[i];
+    if (cardBackScore(img, f.quad) >= 0.55) {
+      out.push({ id: i, quad: f.quad, landscape: f.landscape, flipped: false, confidence: 0, method: 'none', alternatives: [], thumb: thumbOf(warp(img, f.quad, 146, 204)), back: true });
+      continue;
+    }
     // choose the reading (whole card vs. extended) and orientation that best matches a known card
     let best = { quad: f.quad, landscape: f.landscape, flipped: false, top: [] as { name: string; score: number }[] };
     let bestScore = -2;

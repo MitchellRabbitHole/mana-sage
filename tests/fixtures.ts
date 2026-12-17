@@ -26,4 +26,7 @@ export const CARDS: CardData[] = [
   C('Birds of Paradise', '{G}', 1, 'Creature — Bird', 'Flying\n{T}: Add one mana of any color.', { power: '0', toughness: '1', keywords: ['Flying'], produced_mana: ['W', 'U', 'B', 'R', 'G'] }),
   C('Tatyova, Benthic Druid', '{3}{G}{U}', 5, 'Legendary Creature — Merfolk Druid', 'Landfall — Whenever a land enters the battlefield under your control, you gain 1 life and draw a card.', { power: '3', toughness: '3' }),
   C('Beast Within', '{2}{G}', 3, 'Instant', 'Destroy target permanent. Its controller creates a 3/3 green Beast creature token.'),
+  C('Ferrous Lake', '', 0, 'Land', '{T}: Add {C}.\n{1}, {T}: Add {U}{R}.', { produced_mana: ['C', 'R', 'U'] }),
+  C('Pull from Tomorrow', '{X}{U}{U}', 2, 'Instant', 'Draw X cards, then discard a card.'),
+  C('Cascade Bluffs', '', 0, 'Land', '{T}: Add {C}.\n{U/R}, {T}: Add {U}{U}, {U}{R}, or {R}{R}.', { produced_mana: ['C', 'R', 'U'] }),
 ];

@@ -37,18 +37,44 @@ export interface ManaSource {
   colors: Color[]; // colours it can produce (any one)
   amount: number; // mana produced per activation
   isLand: boolean;
+  /** filter ability (e.g. Ferrous Lake "{1}, {T}: Add {U}{R}"): used instead of the plain one */
+  filter?: { cost: Cost; out: Color[][] };
 }
 
 /**
  * Can these sources pay `cost` (with X = xValue)? Returns the sources used,
- * or null. Backtracking assignment: most-constrained pips first.
+ * or null. Each filter source may be used in its filter mode, which yields its
+ * filtered mana but adds the filter's own cost to what the other sources must pay.
  */
 export function pay(cost: Cost, sources: ManaSource[], xValue = 0): ManaSource[] | null {
+  const filters = sources.filter((s) => s.filter).slice(0, 6);
+  for (let mask = 0; mask < 1 << filters.length; mask++) {
+    const basic: Unit[] = [];
+    const outs: Unit[] = [];
+    let fcost: Cost = { generic: 0, pips: [], x: 0, phyrexian: 0 };
+    for (const s of sources) {
+      const k = filters.indexOf(s);
+      if (k >= 0 && mask & (1 << k)) {
+        for (const o of s.filter!.out) outs.push({ src: s, colors: o });
+        fcost = { ...fcost, generic: fcost.generic + s.filter!.cost.generic, pips: [...fcost.pips, ...s.filter!.cost.pips] };
+      } else for (let i = 0; i < s.amount; i++) if (s.colors.length) basic.push({ src: s, colors: s.colors });
+    }
+    // the filters' own costs are paid first, by other sources (a land can't pay for itself)
+    const pre = fcost.generic + fcost.pips.length ? payUnits(fcost, basic, 0) : [];
+    if (!pre) continue;
+    const rest = [...basic.filter((_, i) => !pre.includes(i)), ...outs];
+    const r = payUnits(cost, rest, xValue);
+    if (r) return [...new Set([...pre.map((i) => basic[i].src), ...r.map((i) => rest[i].src)])];
+  }
+  return null;
+}
+
+interface Unit { src: ManaSource; colors: Color[] }
+
+/** Indices of the units used to pay, or null. Backtracking: most-constrained pips first. */
+function payUnits(cost: Cost, units: Unit[], xValue: number): number[] | null {
   const need = cost.generic + cost.x * xValue;
   const pips = [...cost.pips].sort((a, b) => a.length - b.length);
-  // expand multi-mana sources into units (Sol Ring = 2 colourless units, must stay together - approximation ok)
-  const units: { src: ManaSource; colors: Color[] }[] = [];
-  for (const s of sources) for (let i = 0; i < s.amount; i++) units.push({ src: s, colors: s.colors });
   if (units.length < need + pips.length) return null;
   const used = new Array(units.length).fill(false);
   // order units: least flexible first so flexible sources stay for generic
@@ -57,7 +83,7 @@ export function pay(cost: Cost, sources: ManaSource[], xValue = 0): ManaSource[]
     if (k === pips.length) return true;
     for (const i of order) {
       if (used[i]) continue;
-      if (!pips[k].some((c) => units[i].colors.includes(c) || (c === 'C' && units[i].colors.length > 0))) continue;
+      if (!pips[k].some((c) => units[i].colors.includes(c))) continue;
       used[i] = true;
       if (assign(k + 1)) return true;
       used[i] = false;
@@ -67,11 +93,22 @@ export function pay(cost: Cost, sources: ManaSource[], xValue = 0): ManaSource[]
   if (!assign(0)) return null;
   const free = order.filter((i) => !used[i]);
   if (free.length < need) return null;
-  // prefer to spend the least flexible remaining units on generic
   for (let i = 0; i < need; i++) used[free[i]] = true;
-  const srcs = new Set<ManaSource>();
-  units.forEach((u, i) => used[i] && srcs.add(u.src));
-  return [...srcs];
+  return units.map((_, i) => i).filter((i) => used[i]);
+}
+
+/** Most mana these sources can make in total, and per colour (exact, via the solver). */
+export function manaSummary(sources: ManaSource[]): { total: number; colors: Record<string, number> } {
+  const empty = (): Cost => ({ generic: 0, pips: [], x: 0, phyrexian: 0 });
+  let total = 0;
+  while (total < 60 && pay({ ...empty(), generic: total + 1 }, sources)) total++;
+  const colors: Record<string, number> = {};
+  for (const col of [...COLORS, 'C' as Color]) {
+    let k = 0;
+    while (k < total && pay({ ...empty(), pips: Array.from({ length: k + 1 }, () => [col]) }, sources)) k++;
+    if (k) colors[col] = k;
+  }
+  return { total, colors };
 }
 
 export function colorsOfCost(cost: Cost): Set<Color> {

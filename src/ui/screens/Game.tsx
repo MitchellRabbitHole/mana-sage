@@ -11,7 +11,7 @@ import { openScanner } from '../Scanner';
 import { CardSheet, PlayerSheet, RecordPlaySheet, CombatSheet, BlockSheet, ZoneSheet } from './GameSheets';
 import { CoachTab } from './CoachTab';
 import { Battlefield } from './Board';
-import { BoardPhoto } from '../BoardPhoto';
+import { BoardPhoto, WHOLE_TABLE } from '../BoardPhoto';
 import * as idb from '../../data/db';
 
 type Tab = 'board' | 'me' | 'coach' | 'log';
@@ -120,7 +120,7 @@ export function GameScreen({ nav }: { nav: (r: Route) => void }) {
       {scanMenu && (
         <Sheet title="What are you scanning?" onClose={() => setScanMenu(false)}>
           <div class="col">
-            <button class="list-item" onClick={() => { setScanMenu(false); setPhoto(g.players.find((p) => !p.isMe && !p.eliminated)?.id ?? my.id); }}><Icon name="camera" /><div class="grow" style={{ textAlign: 'left' }}><b>Photo of the battlefield</b><div class="tiny dim">Updates a player's cards, tapped & untapped, from one picture</div></div></button>
+            <button class="list-item" onClick={() => { setScanMenu(false); setPhoto(WHOLE_TABLE); }}><Icon name="camera" /><div class="grow" style={{ textAlign: 'left' }}><b>Photo of the battlefield</b><div class="tiny dim">The whole table (or one player) — new cards, tapped & untapped, from one picture</div></div></button>
             <button class="list-item" onClick={() => { setScanMenu(false); scanDraw(); }}><Icon name="hand" /><div class="grow" style={{ textAlign: 'left' }}><b>Card I drew</b><div class="tiny dim">Adds to your hand</div></div></button>
             {g.players.filter((p) => !p.isMe && !p.eliminated).map((p) => (
               <button key={p.id} class="list-item" onClick={() => { setScanMenu(false); setRecord(p.id); }}><PlayerDot color={p.color} /><div class="grow" style={{ textAlign: 'left' }}><b>{p.name} played…</b><div class="tiny dim">Spell, permanent, token or commander</div></div></button>

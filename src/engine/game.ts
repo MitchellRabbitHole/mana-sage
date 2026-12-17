@@ -111,6 +111,10 @@ export function draw(g: Game, names: string[]) {
     p.hand.push({ iid: uid(), name: n });
   }
   p.libraryCount = g.myLibrary.length;
+  if (names.length && g.phase !== 'mulligan' && isMyTurn(g) && ['untap', 'upkeep', 'draw'].includes(g.phase)) {
+    g.drewThisTurn = true;
+    g.phase = 'main1'; // the draw step is done: on to the main phase
+  }
   if (names.length) log(g, `Drew ${names.join(', ')}`, p.id);
 }
 
@@ -133,7 +137,11 @@ export function keepHand(g: Game, bottom: string[]) {
     }
   }
   p.libraryCount = g.myLibrary.length;
-  g.phase = active(g).isMe ? 'main1' : 'main1';
+  // Turn 1: in a two-player game the starting player skips their first draw (rule 103.8a);
+  // in multiplayer Commander everyone draws, so the first turn starts at upkeep.
+  const live = g.players.filter((x) => !x.eliminated).length;
+  if (active(g).isMe && live <= 2) { g.phase = 'main1'; g.drewThisTurn = true; }
+  else { g.phase = 'upkeep'; g.drewThisTurn = false; if (!active(g).isMe) active(g).handCount++; }
   log(g, `Kept ${p.hand.length} cards${bottom.length ? ` (bottomed ${bottom.join(', ')})` : ''}`, p.id);
 }
 
@@ -253,6 +261,7 @@ export function passTurn(g: Game) {
   g.phase = 'untap';
   untapStep(g);
   g.phase = 'upkeep';
+  g.drewThisTurn = false;
   const a = active(g);
   if (!a.isMe) a.handCount++; // they'll draw
   log(g, `Turn ${g.turn}: ${a.name}`, a.id);

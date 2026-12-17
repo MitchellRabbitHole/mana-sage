@@ -162,11 +162,14 @@ export class ScanSession {
         br: { x: detection.quad.br.x * sx, y: detection.quad.br.y * sx },
         bl: { x: detection.quad.bl.x * sx, y: detection.quad.bl.y * sx },
       };
-      const flip = this.frameNo % 4 === 0 && useSig === sigR; // occasionally try upside-down
+      // Upside-down cards: if the artwork match already tells us the orientation, read that way;
+      // otherwise alternate between upright and upside-down on successive OCR attempts.
+      const visOrient = Math.abs((a[0]?.score ?? 0) - (b[0]?.score ?? 0)) > 0.08 && Math.max(a[0]?.score ?? 0, b[0]?.score ?? 0) > 0.5;
+      const flip = visOrient ? useSig === sigR : ((this.frameNo >> 1) & 1) === 1;
       // redundancy: cycle through slightly different strip positions so small
       // localisation errors can't consistently cut the name in half
       const yOff = NAME_Y[(this.frameNo >> 1) % NAME_Y.length];
-      const nameStrip = warp(src, q, 720, 80, { x: 0.06, y: yOff, w: 0.68, h: 0.06 }, flip || useSig === sigR);
+      const nameStrip = warp(src, q, 720, 80, { x: 0.06, y: yOff, w: 0.68, h: 0.06 }, flip);
       readName(nameStrip).then((r) => {
         if (!r || r.text.length < 3) return;
         this.lastOcrText = r.text;
@@ -230,14 +233,21 @@ export class ScanSession {
   }
 
   /** Manual shutter: process one frame and return the best guess immediately. */
-  snapshot(frame: ImageData, guide?: Rect): { sig: Signature; top: Ranked[]; thumb: string; strip: ImageData } {
+  snapshot(frame: ImageData, guide?: Rect): { sig: Signature; top: Ranked[]; thumb: string; strip: ImageData; stripFlipped: ImageData } {
     guide ??= guideRect(frame.width, frame.height);
     const d = detectCard(frame, guide);
     const card = warp(frame, d.quad, SIG_W, SIG_H);
+    const cardR = warp(frame, d.quad, SIG_W, SIG_H, undefined, true);
     const sig = computeSignature(card);
-    const top = rank(sig, this.visCand).slice(0, 5);
-    const strip = warp(frame, d.quad, 720, 80, { x: 0.06, y: 0.038, w: 0.68, h: 0.06 });
-    return { sig, top, thumb: this.thumb(card), strip };
+    const sigR = computeSignature(cardR);
+    const a = rank(sig, this.visCand), b = rank(sigR, this.visCand);
+    const flipped = (b[0]?.score ?? -1) > (a[0]?.score ?? -1) + 0.05;
+    const merged = new Map<string, number>();
+    for (const r of [...a, ...b]) merged.set(r.name, Math.max(merged.get(r.name) ?? -1, r.score));
+    const top = [...merged.entries()].map(([name, score]) => ({ name, score })).sort((x, y) => y.score - x.score).slice(0, 5);
+    const strip = warp(frame, d.quad, 720, 80, { x: 0.06, y: 0.038, w: 0.68, h: 0.06 }, flipped);
+    const stripFlipped = warp(frame, d.quad, 720, 80, { x: 0.06, y: 0.038, w: 0.68, h: 0.06 }, !flipped);
+    return { sig: flipped ? sigR : sig, top, thumb: this.thumb(flipped ? cardR : card), strip, stripFlipped };
   }
 
   matchOcr(text: string, k = 5) {

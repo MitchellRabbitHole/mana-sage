@@ -141,8 +141,53 @@ function svgCard(name) {
   await p.evaluate(() => document.querySelector('.scroll.grow').scrollTo(0, 99999));
   await p.waitForTimeout(500);
   await p.screenshot({ path: `${OUT}/board-05-after.png` });
+  // ---- whole-table photo: my cards at the bottom, Sam's (seat opposite) upside down at the top, a library card back on the right
+  await p.click('.fab');
+  await p.waitForTimeout(400);
+  await p.click('text=Photo of the battlefield');
+  await p.waitForSelector('.bp-cam');
+  await p.evaluate(async () => {
+    const W = 3000, H = 2600;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    x.fillStyle = '#2a2f3a'; x.fillRect(0, 0, W, H);
+    for (let i = 0; i < 5000; i++) { x.fillStyle = `rgba(255,255,255,${Math.random() * 0.06})`; x.fillRect(Math.random() * W, Math.random() * H, 3, 3); }
+    const load = (u) => new Promise((res) => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.src = u; });
+    const cw = 260, ch = cw * 88 / 63;
+    const put = async (name, cx, cy, deg) => {
+      const im = await load(`https://cards.scryfall.io/normal/front/${encodeURIComponent(name)}.png`);
+      x.save(); x.translate(cx, cy); x.rotate((deg + (Math.random() - 0.5) * 8) * Math.PI / 180);
+      x.shadowColor = 'rgba(0,0,0,.5)'; x.shadowBlur = 12; x.drawImage(im, -cw / 2, -ch / 2, cw, ch); x.restore();
+    };
+    // mine (bottom), all untapped except Forest #2
+    const mine = [['Forest', 0], ['Forest', 0], ['Island', 0], ['Sol Ring', 0], ['Llanowar Elves', 0], ['Grizzly Bears', 0]];
+    for (let i = 0; i < mine.length; i++) await put(mine[i][0], 450 + i * 400, 2200, mine[i][1]);
+    // Sam (top, facing me → upside down); Craterhoof is new for Sam
+    const sam = ['Island', 'Island', 'Island', 'Rhystic Study', 'Arcane Signet', 'Craterhoof Behemoth'];
+    for (let i = 0; i < sam.length; i++) await put(sam[i], 2550 - i * 400, 400, 180);
+    // a library: brown card back, right edge
+    x.save(); x.translate(2800, 1300); x.rotate(Math.PI / 2);
+    x.fillStyle = '#111'; x.fillRect(-cw / 2, -ch / 2, cw, ch);
+    const gr = x.createRadialGradient(0, 0, 10, 0, 0, ch / 2); gr.addColorStop(0, '#b07a3a'); gr.addColorStop(1, '#6a3f1c');
+    x.fillStyle = gr; x.fillRect(-cw / 2 + 12, -ch / 2 + 12, cw - 24, ch - 24); x.restore();
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9));
+    const dt = new DataTransfer(); dt.items.add(new File([blob], 'table.jpg', { type: 'image/jpeg' }));
+    const inp = document.querySelector('.bp-cam input[type=file]');
+    inp.files = dt.files; inp.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await p.waitForSelector('.bp-item', { timeout: 90000 });
+  await p.waitForTimeout(500);
+  await p.screenshot({ path: `${OUT}/board-06-table-review.png` });
+  const review2 = await p.$$eval('.bp-item', (els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim()));
+  console.log('table review:\n  ' + review2.join('\n  '));
+  await p.click('.bp-apply button');
+  await p.waitForTimeout(800);
+  const table = await p.evaluate(async () => { const s = await import('/src/store.ts'); const g = s.getGame(); const f = (n) => g.players.find((x) => x.name === n).battlefield.map((x) => `${x.name}${x.tapped ? '(T)' : ''}`).sort(); return { me: f('Me'), sam: f('Sam'), alex: f('Alex').length, jo: f('Jo').length }; });
+  console.log('after table apply:', JSON.stringify(table));
+  const tableOk = table.sam.includes('Craterhoof Behemoth') && table.sam.length === 6 && !table.sam.includes('Island(T)') && table.me.length === 6 && table.alex === 4 && table.jo === 4;
+  console.log('whole-table', tableOk ? 'ok' : 'WRONG');
   const want = ['Forest', 'Forest(T)', 'Grizzly Bears', 'Island', 'Llanowar Elves(T)', 'Sol Ring(T)'];
-  const ok = JSON.stringify(mine.bf) === JSON.stringify(want) && JSON.stringify(mine.hand) === JSON.stringify(['Counterspell', 'Harmonize']);
+  const ok = tableOk && JSON.stringify(mine.bf) === JSON.stringify(want) && JSON.stringify(mine.hand) === JSON.stringify(['Counterspell', 'Harmonize']);
   const bad = errs.filter((e) => !/favicon|Failed to load resource/.test(e));
   console.log(ok && !bad.length ? 'PASS' : 'FAIL', JSON.stringify(bad));
   await b.close();

@@ -9,7 +9,7 @@ import { info } from '../src/engine/cardinfo';
 import { parseDecklist } from '../src/data/decks';
 import { bestMatches, buildIndex } from '../src/vision/fuzzy';
 import type { Deck } from '../src/types';
-import { planSync, applySync, seatSideways } from '../src/engine/boardsync';
+import { planSync, applySync, seatSideways, tableSeats, nearestSeat, seatIsSideways } from '../src/engine/boardsync';
 import { parseCollectionText, parseCsv } from '../src/data/collection';
 import { stats as deckStats, guide } from '../src/engine/deckanalysis';
 import { buildQuery } from '../src/ui/screens/Search';
@@ -265,6 +265,54 @@ t('photo: opponent on my left — sideways means untapped', () => {
   assert.equal(L.battlefield.find((b) => b.name === 'Forest')!.tapped, true);
   assert.equal(L.handCount, 5);
 });
+console.log('mana: filter lands, X spells, turn order');
+t('Ferrous Lake: one land is 1 colourless, not blue/red', () => {
+  const src = (id: string, n: string) => { const i = info(n); return { id, name: n, colors: i.manaAmount ? i.manaColors : [], amount: i.manaAmount, isLand: true, filter: i.manaFilter }; };
+  const lake = src('a', 'Ferrous Lake');
+  assert.deepEqual(info('Ferrous Lake').manaColors, ['C']);
+  assert.equal(pay(parseCost('{U}'), [lake]), null, 'a lone filter land cannot make blue');
+  assert.ok(pay(parseCost('{1}'), [lake]));
+  const two = [lake, src('b', 'Ferrous Lake')];
+  assert.ok(pay(parseCost('{U}{R}'), two), 'two lakes: one pays the other → UR');
+  assert.equal(pay(parseCost('{U}{U}'), two), null, 'two lakes cannot make UU');
+  assert.equal(pay(parseCost('{2}{U}'), two), null, 'filtering costs a mana');
+  const bluffs = [src('c', 'Cascade Bluffs'), src('d', 'Island')];
+  assert.ok(pay(parseCost('{R}{R}'), bluffs), 'Shadowmoor filter: Island pays {U/R} → RR');
+});
+t('coach never suggests uncastable or X=0 spells', () => {
+  const g = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  draw(g, ['Pull from Tomorrow', 'Ferrous Lake', 'Grizzly Bears', 'Harmonize', 'Island', 'Island', 'Cultivate']);
+  keepHand(g, []);
+  const lake = me(g).hand.find((c) => c.name === 'Ferrous Lake')!;
+  playFromHand(g, lake.iid);
+  g.phase = 'main1';
+  let r = coach(g);
+  assert.ok(!r.advice.some((a) => a.kind === 'cast' && /Pull from Tomorrow/.test(a.title)), r.advice.map((a) => a.title).join('|'));
+  // with 3 Islands + lake: X = 2 (UU + 2)
+  for (let k = 0; k < 3; k++) { me(g).battlefield.push({ iid: 'i' + k, name: 'Island', tapped: false, summoningSick: false, counters: {}, enteredTurn: 0 } as any); }
+  me(g).landsPlayedThisTurn = 1;
+  r = coach(g);
+  const pull = r.advice.find((a) => /Pull from Tomorrow/.test(a.title));
+  assert.ok(pull && /X = 2/.test(pull.title), r.advice.map((a) => a.title).join('|'));
+});
+t('turn order: draw first, nothing else planned before the draw', () => {
+  const g = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }, { name: 'B', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  draw(g, ['Forest', 'Island', 'Sol Ring', 'Harmonize', 'Grizzly Bears', 'Cultivate', 'Counterspell']);
+  keepHand(g, []);
+  assert.equal(g.phase, 'upkeep', 'multiplayer: the first player still draws');
+  let r = coach(g);
+  assert.equal(r.advice[0].kind, 'draw');
+  assert.ok(!r.advice.some((a) => a.kind === 'cast' || a.kind === 'land' || a.kind === 'attack'), r.advice.map((a) => a.title).join('|'));
+  draw(g, ['Forest']);
+  assert.equal(g.phase, 'main1');
+  r = coach(g);
+  assert.ok(r.advice.some((a) => a.kind === 'land') && !r.advice.some((a) => a.kind === 'draw' && /Draw for turn/.test(a.title)));
+  const g2 = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  draw(g2, ['Forest', 'Island', 'Sol Ring', 'Harmonize', 'Grizzly Bears', 'Cultivate', 'Counterspell']);
+  keepHand(g2, []);
+  assert.equal(g2.phase, 'main1', 'two-player: the starting player skips the first draw');
+});
+
 console.log('collection import');
 t('ManaBox-style CSV', () => {
   const csv = 'Name,Set code,Set name,Collector number,Foil,Rarity,Quantity,ManaBox ID,Scryfall ID,Purchase price,Misprint,Altered,Condition,Language,Purchase price currency\n"Atraxa, Praetors\' Voice",2X2,Double Masters 2022,190,foil,mythic,1,1,0000579f-7b35-4ed3-b44c-db2a538066fe,12.5,false,false,near_mint,en,USD\nSol Ring,C21,Commander 2021,263,normal,uncommon,3,2,def-456,1,false,false,lightly_played,de,USD';
@@ -297,5 +345,22 @@ t('deck stats & guide', () => {
   const g = guide(deck);
   assert.ok(g.summary.length && g.plan.length === 3 && g.mulligan.length);
   assert.ok(g.warnings.some((w) => /removal/i.test(w)), g.warnings.join('|'));
+});
+t('whole-table photo: seats and card owners', () => {
+  const g4 = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }, { name: 'B', isMe: false }, { name: 'C', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  const [m, a, b, c] = g4.players.map((p) => p.id);
+  const s = tableSeats(g4);
+  assert.deepEqual([s[m], s[a], s[b], s[c]], [0, 90, 180, 270]);
+  assert.ok(!seatIsSideways(s[m]) && seatIsSideways(s[a]) && !seatIsSideways(s[b]) && seatIsSideways(s[c]));
+  // a row along the bottom of a landscape photo is mine, even at the corners
+  for (const u of [0.12, 0.5, 0.88]) assert.equal(nearestSeat(s, u, 0.88, 4 / 3), m);
+  for (const u of [0.12, 0.88]) assert.equal(nearestSeat(s, u, 0.12, 4 / 3), b);
+  assert.equal(nearestSeat(s, 0.05, 0.5, 4 / 3), a);
+  assert.equal(nearestSeat(s, 0.95, 0.5, 4 / 3), c);
+  // two players: across the table; a quarter turn moves everyone round
+  const g2 = newGame({ players: [{ name: 'Me', isMe: true }, { name: 'A', isMe: false }], deck, startingLife: 40, firstIdx: 0 });
+  const s2 = tableSeats(g2, 1);
+  assert.deepEqual(Object.values(s2), [90, 270]);
+  assert.equal(nearestSeat(s2, 0.1, 0.9, 1), g2.players[0].id);
 });
 console.log(`\n${passed} tests passed`);

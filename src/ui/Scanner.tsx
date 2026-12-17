@@ -331,7 +331,10 @@ function Scanner({ cfg, onDone }: { cfg: ScanConfig; onDone: (items: ScanItem[] 
     const snap = sessionRef.current.snapshot(lo.img, lo.guide);
     const hi = grabRoi(v, L, HI_CARD_W, hiCanvas.current)!;
     const hs = sessionRef.current.snapshot(hi.img, hi.guide);
-    const ocr = await readName(hs.strip);
+    // read the name both ways up (card may be upside down); keep the reading that matches a real name best
+    let ocr = await readName(hs.strip);
+    const best = (r: typeof ocr) => (r?.text ? sessionRef.current!.matchOcr(r.text, 1)[0]?.score ?? 0 : 0);
+    if (best(ocr) < 0.85) { const o2 = await readName(hs.stripFlipped); if (best(o2) > best(ocr)) ocr = o2; }
     const options = new Map<string, { score: number; src: string }>();
     snap.top.filter((t) => t.score > 0.4).forEach((t) => options.set(t.name, { score: t.score, src: 'visual' }));
     if (ocr?.text) sessionRef.current.matchOcr(ocr.text, 4).forEach((m) => {

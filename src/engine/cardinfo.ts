@@ -22,6 +22,8 @@ export interface CardInfo {
   // mana
   manaColors: Color[];
   manaAmount: number;
+  /** filter ability: pay `cost` (from other sources) + tap to get `out` (one entry per mana, listing allowed colours) */
+  manaFilter?: { cost: Cost; out: Color[][] };
   isManaSource: boolean;
   entersTapped: boolean;
   isRamp: boolean;
@@ -71,23 +73,42 @@ export function info(name: string, card?: CardData): CardInfo {
   const cost = parseCost(c?.mana_cost);
   const pt = (v?: string) => (v && /^\d+$/.test(v) ? +v : v ? 1 : 0);
 
-  // mana production
+  // mana production. Abilities whose cost includes mana (filter lands such as Ferrous Lake
+  // "{1}, {T}: Add {U}{R}") don't add mana on their own: they convert it, so they are kept
+  // apart from the plain "{T}: Add …" abilities and only used when other mana can pay them.
   let manaColors: Color[] = [];
   let manaAmount = 0;
-  const addMatch = t.match(/\{t\}(?:, [^:]+)?: add ([^.]+)\./);
+  let manaFilter: CardInfo['manaFilter'];
+  const lines = t.split('\n').map((l) => l.replace(/^\(|\)$/g, '').trim());
+  const abil = lines.map((l) => /^([^:]*\{t\}[^:]*): add ([^.]+)\./.exec(l)).filter(Boolean) as RegExpExecArray[];
+  const isFilterCost = (cost: string) => /\{(\d+|[wubrgc](\/[wubrgc])?)\}/.test(cost.replace(/\{t\}|\{q\}/g, ''));
+  const plain = abil.filter((m) => !isFilterCost(m[1]));
+  const filt = abil.find((m) => isFilterCost(m[1]));
+  if (filt) {
+    const a = filt[2];
+    const groups = a.split(/,\s*(?:or\s+)?|\s+or\s+/).map((g) => [...g.matchAll(/\{([wubrgc])\}/g)].map((m) => m[1].toUpperCase() as Color)).filter((g) => g.length);
+    if (groups.length) {
+      const n = groups[0].length;
+      const out: Color[][] = groups.length === 1 ? groups[0].map((c) => [c]) : Array.from({ length: n }, () => [...new Set(groups.flat())]);
+      manaFilter = { cost: parseCost(filt[1].replace(/\{t\}|\{q\}/g, '').toUpperCase()), out };
+    }
+  }
+  const addMatch = plain[0] ?? null;
   if (isLand || addMatch) {
     const produced = (c?.produced_mana ?? []).filter((x) => 'WUBRGC'.includes(x)) as Color[];
-    manaColors = produced.length ? produced : [];
+    manaColors = produced.length && !manaFilter ? produced : [];
     if (addMatch) {
-      const a = addMatch[1];
+      const a = plain.map((m) => m[2]).join(' or ');
       const syms = [...a.matchAll(/\{([wubrgc])\}/g)].map((m) => m[1].toUpperCase() as Color);
       if (/any color|one mana of any|any type/.test(a)) manaColors = ['W', 'U', 'B', 'R', 'G'];
       else if (!manaColors.length) manaColors = [...new Set(syms)];
-      manaAmount = /\bor\b/.test(a) ? 1 : Math.max(1, syms.length);
-      if (/add (two|three) mana/.test(a)) manaAmount = NUM[a.match(/add (two|three)/)![1]];
-      if (/\{c\}\{c\}/.test(a)) manaAmount = 2;
+      const first = addMatch[2];
+      const fsyms = [...first.matchAll(/\{([wubrgc])\}/g)];
+      manaAmount = /\bor\b/.test(first) || plain.length > 1 ? 1 : Math.max(1, fsyms.length);
+      if (/add (two|three) mana/.test(first)) manaAmount = NUM[first.match(/add (two|three)/)![1]];
+      if (/\{c\}\{c\}/.test(first)) manaAmount = 2;
     } else manaAmount = manaColors.length ? 1 : 0;
-    if (isLand && !manaColors.length && /search your library/.test(t)) {
+    if (isLand && !manaColors.length && !manaFilter && /search your library/.test(t)) {
       // fetchland — treat as any colour it can fetch (approx: identity of basics mentioned)
       manaColors = (['W', 'U', 'B', 'R', 'G'] as Color[]).filter((col) =>
         t.includes({ W: 'plains', U: 'island', B: 'swamp', R: 'mountain', G: 'forest' }[col] as string),
@@ -96,7 +117,7 @@ export function info(name: string, card?: CardData): CardInfo {
       manaAmount = 1;
     }
   }
-  const isManaSource = manaAmount > 0;
+  const isManaSource = manaAmount > 0 || !!manaFilter;
   const entersTapped = /enters( the battlefield)? tapped/.test(t) && !/unless|you may pay/.test(t.split('enters')[1]?.slice(0, 120) ?? '');
   const isRamp =
     (!isLand && isManaSource) ||
@@ -148,6 +169,7 @@ export function info(name: string, card?: CardData): CardInfo {
     keywords: kw,
     manaColors,
     manaAmount,
+    manaFilter,
     isManaSource,
     entersTapped,
     isRamp,

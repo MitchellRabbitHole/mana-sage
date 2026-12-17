@@ -200,4 +200,6 @@ export interface Game {
   ended?: boolean;
   /** The ordered library of my deck, as names (unknown order; used for odds). */
   myLibrary: string[];
+  /** I've drawn my card for this turn (turn order: untap → upkeep → draw → main…) */
+  drewThisTurn?: boolean;
 }
